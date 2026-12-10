@@ -8,6 +8,7 @@
 | Reimportação | O primeiro lote gravou 31 peças. A repetição encontrou 31 iguais, 0 novas, 0 conflitos e 0 revisões adicionais. |
 | Recuperação e divergências | Staging sem atestado rejeitado. A confirmação de ficha divergente preservou o registro existente. A correção com justificativa atualizou a origem e manteve o snapshot do apontamento. |
 | Casos sintéticos | Rolo urdume preenchido, zeros à esquerda, código ausente, decimal negativo, fichas ausentes, limite de páginas, PDF corrompido e duas linhas de trama com sequência repetida. |
+| Conferência visual dos fios | As 31 tabelas de urdume e trama foram renderizadas localmente. A contagem visual conferiu com o parser em 37 linhas de urdume e 69 de trama. |
 | RLS e sessões | Acesso anônimo bloqueado. Perfil com troca pendente ou sessão revogada bloqueado. Revisor não lê staging e auditoria, não altera o perfil diretamente e não chama a função de gestão administrativa. Último administrador protegido. |
 | Regras de tempo e qualidade | 45 min decorridos, 10 min de pausa, 35 min líquidos e 171,4286 m/h. A correção contínua levou o mesmo resultado a 200 m/h e o banco rejeitou intervalos com lacuna. O conjunto de 10 peças e 1.000 m reconciliou 20% de peças e 15% de metros de segunda qualidade. |
 | Concorrência em PostgreSQL nativo | Sete cenários aprovados com conexões independentes. Mesma peça, mesma máquina, mesmo revisor, recibo idempotente simultâneo, pausa vs. conclusão, retomada vs. início, e dois commits de importação concorrendo com o PCP. Nenhum intervalo aberto ficou órfão. |
@@ -39,7 +40,7 @@ Os números do parser excluem upload e navegador. Os números do banco excluem P
 ## Antes do aceite integral
 
 - Homologar a pilha Supabase com Auth, Storage, Realtime e Edge Functions reais, incluindo criação e redefinição de credenciais, políticas de bucket e canal privado, interrupção de upload, Supabase Advisors e backup do provedor. O projeto oficial está vazio. Branch de homologação nesse projeto exige upgrade. A homologação ficou local por decisão do usuário.
-- Validar em campo o scanner e a leitura dos fios em todas as fichas, latência ponta a ponta, sincronização Realtime até 2 s, acessibilidade completa e estabilidade sob rede de produção.
+- Validar em campo o scanner, a conferência dos valores de fios pelo PCP, a latência ponta a ponta, a sincronização Realtime até 2 s, a acessibilidade completa e a estabilidade sob rede de produção.
 - Completar recuperação quando a falha antecede o staging, limpeza de originais órfãos e conferência independente dos campos extraídos no servidor. Lotes já no staging podem ser recuperados ou cancelados. Conflitos mantêm o cadastro até que o administrador confira a ficha e justifique a resolução.
 - Completar busca dentro dos seletores, inventário e envelhecimento por dimensão, e os relatórios completos de rastreabilidade e pendências. O quadro e o histórico têm filtros e cursor. O aviso PCP usa a solicitação do próprio usuário. PDF atual usa impressão do navegador. O Excel inclui totais, tendência, agrupamento e espera por motivo.
 - Preparar a publicação oficial somente após aprovação da homologação, do ambiente e dos controles operacionais da empresa.

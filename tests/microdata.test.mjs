@@ -12,6 +12,7 @@ test('decimais brasileiros',()=>{
 test('quatro PDFs Microdata', {skip:!process.env.TEST_PRIVATE_PDFS}, async ()=>{
   const expected = JSON.parse(await readFile(new URL('expected-results.json',root),'utf8'));
   const totals = {'11':[3,6,450],'18':[7,13,465.5],'19':[4,8,195],'4':[2,4,209]};
+  const yarnCounts = {'4':[4,4],'11':[12,6],'18':[13,49],'19':[8,10]};
   let all=[];
   for(const [tear,[pages,count,meters]] of Object.entries(totals)){
     const file='TEAR '+tear+' OPS.pdf';
@@ -22,6 +23,8 @@ test('quatro PDFs Microdata', {skip:!process.env.TEST_PRIVATE_PDFS}, async ()=>{
       const rows=await parsePdf(pdf,file);
       assert.equal(rows.length,count);
       assert.equal(rows.reduce((sum,row)=>sum+row.normalized.metragem_prevista,0),meters);
+      const yarns=rows.flatMap(row=>row.yarns);
+      assert.deepEqual(['warp','weft'].map(kind=>yarns.filter(yarn=>yarn.kind===kind).length),yarnCounts[tear]);
       all.push(...rows);
     } finally {await task.destroy();}
   }
