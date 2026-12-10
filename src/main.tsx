@@ -46,6 +46,11 @@ async function list<T>(table:string,columns='*',page=0,order='id'){
  return data as unknown as T[];
 }
 
+async function references<T>(table:string,columns:string){
+ const {data,error}=await db.from(table).select(columns).eq('active',true).order('code').limit(200);
+ if(error)throw error;
+ return data as unknown as T[];
+}
 function App(){
  const [session,setSession]=useState<Session|null>();
  const [hash,setHash]=useState(location.hash);
@@ -113,8 +118,8 @@ function Screen({route,actor,refresh,online}:{route:string;actor:Profile;refresh
 const describe=(name:string,value:ReactNode)=><div key={name}><dt>{name}</dt><dd>{value||'—'}</dd></div>;
 function Terminal({actor,online}:{actor:Profile;online:boolean}){
  const task=useTask();
- const {data:machines,error:machineError}=useRead(()=>list<Machine>('machines','id,code,name'),[]);
- const {data:reasons}=useRead(()=>list<PauseReason>('pause_reasons','id,name,requires_details'),[]);
+ const {data:machines,error:machineError}=useRead(()=>references<Machine>('machines','id,code,name'),[]);
+ const {data:reasons}=useRead(()=>references<PauseReason>('pause_reasons','id,name,requires_details'),[]);
  const [machine,setMachine]=useState(localStorage.getItem('revisao-machine')||'');
  const [code,setCode]=useState(new URLSearchParams(location.hash.split('?')[1]).get('codigo')||'');
  const [confirmed,setConfirmed]=useState(false);
@@ -285,7 +290,9 @@ const fields:Record<string,{table:string;order?:string;columns:Record<string,str
  configuracoes:{table:'app_settings',order:'key',columns:{key:'Configuração',value:'Valor'}},
 };
 function Records({route,actor}:{route:string;actor:Profile}){
- const f=fields[route];const [page,setPage]=useState(0);const [version,setVersion]=useState(0);const task=useTask();
+ const f=fields[route];const kind=({pecas:'piece',pcp:'pcp',revisadeiras:'machine',motivos:'reason'} as Record<string,string>)[route];
+ const [menu,setMenu]=useState<{id:string;label:string}>();const [explanation,setExplanation]=useState('');
+ const [page,setPage]=useState(0);const [version,setVersion]=useState(0);const task=useTask();
  const {data,error}=useRead(()=>list<Record<string,unknown>>(f.table,Object.keys(f.columns).join(',')+(f.order?'':',id'),page,f.order),[route,page,version]);
  function render(key:string,value:unknown){
   if(value==null)return '—';if(typeof value==='boolean')return value?'Sim':'Não';
@@ -294,9 +301,15 @@ function Records({route,actor}:{route:string;actor:Profile}){
   return states[String(value)]??String(value);
  }
  return <><Panel><Notice error={error||task.error}/>{!data&&!error&&<p>Carregando…</p>}
- {data?.length===0&&<p>Nenhum registro.</p>}{!!data?.length&&<div className="table-scroll"><table><thead><tr>{Object.values(f.columns).map(label=><th key={label}>{label}</th>)}</tr></thead>
- <tbody>{data.map(row=><tr key={String(row.id??row.key)}>{Object.keys(f.columns).map(key=><td key={key}>{render(key,row[key])}</td>)}</tr>)}</tbody></table></div>}
+ {data?.length===0&&<p>Nenhum registro.</p>}{!!data?.length&&<div className="table-scroll"><table><thead><tr>{Object.values(f.columns).map(label=><th key={label}>{label}</th>)}{kind&&<th>Ações</th>}</tr></thead>
+ <tbody>{data.map(row=><tr key={String(row.id??row.key)}>{Object.keys(f.columns).map(key=><td key={key}>{render(key,row[key])}</td>)}{kind&&<td><button disabled={row.active===false||kind==='pcp'&&row.status!=='pending'||kind==='reason'&&row.code==='OTHER'} onClick={()=>{setExplanation('');setMenu({id:String(row.id),label:String(row.codigo_barras??row.barcode??row.name)});}}>{kind==='pcp'?'Cancelar solicitação':'Arquivar'}</button></td>}</tr>)}</tbody></table></div>}
  <div className="pager"><button disabled={!page} onClick={()=>setPage(page-1)}>Anterior</button><button disabled={data?.length!==25} onClick={()=>setPage(page+1)}>Próxima</button></div></Panel>
+ {menu&&<Panel><h2>{kind==='pcp'?'Cancelar solicitação':'Arquivar registro'} · {menu.label}</h2>
+ <form className="stack" onSubmit={e=>{e.preventDefault();void task.run(async()=>{
+  const args={kind,target:menu.id,reason:explanation.trim()};const key=requestKey(actor.id,'archive',args);
+  await rpc('archive_record',{...args,request_id:key.id});key.done();setMenu(undefined);setVersion(v=>v+1);
+ });}}><label>Justificativa<input required value={explanation} onChange={e=>setExplanation(e.target.value)}/></label>
+ <div className="actions"><button type="button" onClick={()=>setMenu(undefined)}>Voltar</button><button className="primary" disabled={task.busy||!explanation.trim()}>Confirmar</button></div></form></Panel>}
  {actor.role==='admin'&&['revisadeiras','motivos','usuarios'].includes(route)&&<Panel><h2>Novo cadastro</h2><form className="form-grid" onSubmit={e=>{e.preventDefault();const form=e.currentTarget;const data=Object.fromEntries(new FormData(form));void task.run(async()=>{
   if(route==='usuarios'){const {error}=await db.functions.invoke('users',{body:{...data,action:'create'}});if(error)throw error;}
   else await rpc('create_reference',{kind:f.table,code:String(data.code),name:String(data.name),extra:String(data.extra??''),details:data.details==='on'});
