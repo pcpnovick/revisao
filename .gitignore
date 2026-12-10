@@ -7,3 +7,4 @@ references/
 ECOSIMPLE_REVISAO_V1_SPEC.md
 playwright-report/
 test-results/
+.local-postgres/

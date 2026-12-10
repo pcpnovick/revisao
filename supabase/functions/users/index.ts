@@ -25,17 +25,41 @@ Deno.serve(async req => {
     if(profileError||!profile.active)return reply(403,{error:'Acesso negado.'});
     const raw=await req.text();
     if(raw.length>4096)return reply(413,{error:'Requisição muito grande.'});
-    const {action,password,login,full_name,role}=JSON.parse(raw);
-    if(typeof password!=='string'||password.length<12||password.length>72)return reply(400,{error:'Senha deve ter de 12 a 72 caracteres.'});
+    const {action,password,login,full_name,role,target,active,reason}=JSON.parse(raw);
+    if(['create','change','reset'].includes(action)&&(typeof password!=='string'||password.length<12||new TextEncoder().encode(password).length>72))
+      return reply(400,{error:'Use pelo menos 12 caracteres e até 72 bytes.'});
+    const {data:claims,error:claimsError}=await client.auth.getClaims(token);
+    const sessionId=claims?.claims.session_id;
+    if(claimsError||typeof sessionId!=='string')return reply(401,{error:'Sessão inválida.'});
+    const {data:allowed,error:rateError}=await client.rpc('reserve_user_action',{actor:user.id});
+    if(rateError||!allowed)return reply(429,{error:'Limite de requisições. Aguarde um minuto.'});
+    const tokenClient=createClient(Deno.env.get('SUPABASE_URL')!,Deno.env.get('SUPABASE_ANON_KEY')!,{
+      auth:{persistSession:false,autoRefreshToken:false},global:{headers:{Authorization:'Bearer '+token}},
+    });
+    const {data:validSession,error:sessionError}=await tokenClient.rpc('current_session_is_active');
+    if(sessionError||!validSession)return reply(401,{error:'Sessão encerrada.'});
     if(action==='change'){
       if(!profile.must_change_password)return reply(409,{error:'Nenhuma troca de senha pendente.'});
       const {error}=await client.auth.admin.updateUserById(user.id,{password});
       if(error)return reply(400,{error:'Falha ao atualizar a senha.'});
-      const update=await client.from('profiles').update({must_change_password:false,updated_at:new Date().toISOString()}).eq('id',user.id);
+      const update=await client.rpc('manage_profile',{actor:user.id,target:user.id,operation:'complete',patch:{session_id:sessionId},reason:null});
       if(update.error)return reply(500,{error:'Senha atualizada. A liberação da conta precisa ser repetida.'});
       return reply(200,{ok:true});
     }
     if(profile.role!=='admin'||profile.must_change_password)return reply(403,{error:'Acesso negado.'});
+    if(action==='edit'||action==='reset'){
+      if(typeof target!=='string'||typeof reason!=='string'||!reason.trim())return reply(400,{error:'Informe o usuário e a justificativa.'});
+      if(action==='reset'&&target===user.id)return reply(400,{error:'Outro administrador precisa redefinir sua senha.'});
+      const transition=await client.rpc('manage_profile',{actor:user.id,target,operation:action,patch:action==='edit'?{full_name,role,active}:{},reason});
+      if(transition.error)return reply(409,{error:transition.error.message});
+      if(action==='reset'){
+        const updated=await client.auth.admin.updateUserById(target,{password});
+        if(updated.error)return reply(500,{error:'Conta bloqueada para troca. Repita a redefinição da senha temporária.'});
+        const released=await client.rpc('manage_profile',{actor:user.id,target,operation:'reset_done',patch:{},reason});
+        if(released.error)return reply(500,{error:'Conta bloqueada para troca. Repita a redefinição para revogar e liberar as sessões.'});
+      }
+      return reply(200,{ok:true});
+    }
     if(action!=='create')return reply(400,{error:'Ação inválida.'});
     const normalized=typeof login==='string'?login.trim().toLowerCase():'';
     const name=typeof full_name==='string'?full_name.trim():'';

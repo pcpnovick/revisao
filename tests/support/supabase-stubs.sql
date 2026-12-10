@@ -1,0 +1,18 @@
+create role anon;
+create role authenticated;
+create role service_role;
+create schema auth;
+create table auth.users(id uuid primary key);
+create table auth.sessions(id uuid primary key,user_id uuid not null references auth.users(id));
+create function auth.jwt() returns jsonb language sql stable as $$ select jsonb_build_object('session_id',current_setting('request.jwt.claim.sub',true)) $$;
+create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+grant usage on schema auth to authenticated,anon;
+create schema storage;
+create table storage.buckets(id text primary key,name text,public boolean,file_size_limit int,allowed_mime_types text[]);
+create table storage.objects(bucket_id text,name text);
+alter table storage.objects enable row level security;
+create schema realtime;
+create table realtime.messages(id int);
+alter table realtime.messages enable row level security;
+create function realtime.topic() returns text language sql as $$select 'revisao:board'::text$$;
+create function realtime.send(jsonb,text,text,boolean) returns void language sql as $$select$$;

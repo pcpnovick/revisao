@@ -1,23 +1,45 @@
-# Resultados e pendências
+# Resultados e pendências da revisão
 
-| Verificação | Evidência local |
+## Importação, banco e terminal
+
+| Verificação | Resultado |
 | --- | --- |
-| Importação Microdata | 4 PDFs, 16 páginas, 31 códigos distintos, 1.319,50 m, 2 metragens zero e 29 positivas. Comparação completa dos campos do JSON aprovada. |
-| Commit e reimportação A/B | Em PostgreSQL WASM com objetos Storage simulados, o primeiro lote gravou 31 peças e o segundo encontrou 31 iguais, 0 novas e 0 revisões extras. |
-| Segurança SQL | Acesso anônimo e perfil com troca pendente rejeitados. Revisor não lê staging ou auditoria e não altera o próprio perfil pelo SQL. |
-| Operação | Início com zero previsto, repetição idempotente, reaproveitamento indevido de UUID rejeitado, pausa com detalhe obrigatório, retomada, conclusão com classificação e agregação verificadas. A segunda tentativa de início foi sequencial. |
-| Build | TypeScript estrito e build com base /revisao/ verificados. Aviso de tamanho para o Excel e o worker PDF, carregados sob demanda. |
+| Importação dos PDFs privados | 4 PDFs, 16 páginas, 31 códigos distintos, 1.319,50 m, 29 metragens positivas e 2 zero. Todos os campos do JSON foram comparados. |
+| Reimportação | O primeiro lote gravou 31 peças. A repetição encontrou 31 iguais, 0 novas, 0 conflitos e 0 revisões adicionais. |
+| Recuperação e divergências | Staging sem atestado rejeitado. A confirmação de ficha divergente preservou o registro existente. A correção com justificativa atualizou a origem e manteve o snapshot do apontamento. |
+| Casos sintéticos | Rolo urdume preenchido, zeros à esquerda, código ausente, decimal negativo, fichas ausentes, limite de páginas, PDF corrompido e duas linhas de trama com sequência repetida. |
+| RLS e sessões | Acesso anônimo bloqueado. Perfil com troca pendente ou sessão revogada bloqueado. Revisor não lê staging e auditoria, não altera o perfil diretamente e não chama a função de gestão administrativa. Último administrador protegido. |
+| Regras de tempo e qualidade | 45 min decorridos, 10 min de pausa, 35 min líquidos e 171,4286 m/h. A correção contínua levou o mesmo resultado a 200 m/h e o banco rejeitou intervalos com lacuna. O conjunto de 10 peças e 1.000 m reconciliou 20% de peças e 15% de metros de segunda qualidade. |
+| Concorrência em PostgreSQL nativo | Sete cenários aprovados com conexões independentes. Mesma peça, mesma máquina, mesmo revisor, recibo idempotente simultâneo, pausa vs. conclusão, retomada vs. início, e dois commits de importação concorrendo com o PCP. Nenhum intervalo aberto ficou órfão. |
+| Restauração física local | Cópia de cluster sintético restaurada em outra porta. Contagens de peças, revisões, auditoria e recibos e os agregados diários conferiram. |
+| Playwright no Edge | 2 cenários aprovados. Login e rota recarregada nas cinco larguras. Terminal por teclado, seleção de máquina, pausa, retomada, conclusão explícita, recuperação de rascunho offline e solicitação PCP. API sintética. |
 
-Playwright no Edge passou no smoke test de login, logotipo e recarga de rota nas larguras 360, 768, 1024, 1440 e 1920 px. A sessão era sintética.
+Os testes locais simulam os serviços de autenticação, storage e realtime. As Edge Functions e a vinculação do projeto GitHub Pages precisam de validação real em homologação. Os artefatos privados de importação e os clusters locais são ignorados pelo Git.
 
-Em 12 leituras locais dos quatro PDFs no Node 24, a primeira levou 538 ms. Nas 11 leituras seguintes, P50 foi 171 ms, e P95 e P99 foram 186 ms pelo método de posto mais próximo. A medição inclui leitura dos arquivos e parsing. A amostra é pequena e não inclui upload, Supabase ou navegador.
+## Desempenho local
 
-O ambiente de teste do banco simula Auth, Storage e Realtime. A duração do teste no host mede execução local da suíte, sem representar latência P95 em homologação. PDFs, JSON de referência e especificação ficam ignorados pelo Git.
+PostgreSQL 17.5 nativo em Windows, por loopback, 100 mil peças e 100 mil revisões concluídas adicionais, duas linhas de trabalho por resultado e até dez terminais virtuais simultâneos. Os números incluem o cliente Node e a chamada SQL. A ativação do agregado diário reduziu o P95 da consulta principal de dashboard de 30.482,32 para 35,52 ms no mesmo cenário sintético.
 
-## Itens ainda necessários antes do aceite
+| Operação após otimização | N | Primeira (ms) | P50 (ms) | P95 (ms) | P99 (ms) | Meta local comparável |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Código de barras | 100 | 397,20 | 5,91 | 307,07 | 318,36 | P95 acima da meta de 300 ms nesta rodada |
+| Dashboard principal | 30 | 19,62 | 5,46 | 35,52 | 35,63 | P95 abaixo de 1.500 ms nesta rodada |
+| Início + cancelamento, duas RPCs | 50 | 162,90 | 36,11 | 227,27 | 233,14 | P95 abaixo de 500 ms nesta rodada |
 
-- Verificar integração, permissões de serviço, sessão, primeiro acesso, troca de senha e assinaturas em projeto Supabase isolado. Completar gestão de usuários, inclusive reset, revogação, edição e desativação segura, além dos controles de taxa da Edge Function.
-- Completar verificação de origem de PDF no servidor, prévia editável, comparação e resolução de conflitos, gerenciamento de lotes interrompidos e limpeza de órfãos, conferência visual dos fios e testes de entrada PDF adversa.
-- Completar telas e fluxos administrativos de correção de peça, OP e revisão, reabertura e cancelamento, edição de configurações e acesso ao original. Os RPCs de arquivamento e ajustes limitados ainda precisam de cobertura usando o Supabase real.
-- Completar filtros multidimensionais, notificações PCP, recuperação de rascunho, histórico com snapshots e indicadores segmentados. A interface atual apresenta totais, séries tabulares, espera por motivo, uma planilha de produção e impressão pela plataforma.
-- Executar concorrência multissessão no banco e com 10 terminais, desempenho com 100 mil peças e 100 mil revisões, testes de rede e reconexão, segurança Storage/Realtime com Supabase Advisors, homologação visual e acessibilidade, scanner físico e restauração de backup.
+O plano de consulta exata do código usou o índice único, quatro buffers e execução de 0,125 ms. A amostra de PDF local sintético abaixo tem nove leituras quentes por tamanho. Memória é o maior crescimento observado em callbacks de página, em relação ao início de cada execução.
+
+| Páginas | Primeira leitura (ms) | P50 (ms) | P95/P99 (ms) | Delta de heap (MiB) | Delta de RSS (MiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 609 | 29,52 | 64,07 | 4,00 | 9,44 |
+| 10 | 124 | 101,75 | 220,95 | 3,52 | 4,01 |
+| 100 | 506 | 291,02 | 658,99 | 16,13 | 8,41 |
+
+Os números do parser excluem upload e navegador. Os números do banco excluem PostgREST, navegador, rede industrial e tempo de sincronização Realtime. A instrumentação não certifica as metas de ponta a ponta.
+
+## Antes do aceite integral
+
+- Homologar a pilha Supabase com Auth, Storage, Realtime e Edge Functions reais, incluindo criação e redefinição de credenciais, políticas de bucket e canal privado, interrupção de upload, Supabase Advisors e backup do provedor. O projeto oficial está vazio. Branch de homologação nesse projeto exige upgrade. A homologação ficou local por decisão do usuário.
+- Validar em campo o scanner e a leitura dos fios em todas as fichas, latência ponta a ponta, sincronização Realtime até 2 s, acessibilidade completa e estabilidade sob rede de produção.
+- Completar recuperação quando a falha antecede o staging, limpeza de originais órfãos e conferência independente dos campos extraídos no servidor. Lotes já no staging podem ser recuperados ou cancelados. Conflitos mantêm o cadastro até que o administrador confira a ficha e justifique a resolução.
+- Completar busca dentro dos seletores, inventário e envelhecimento por dimensão, e os relatórios completos de rastreabilidade e pendências. O quadro e o histórico têm filtros e cursor. O aviso PCP usa a solicitação do próprio usuário. PDF atual usa impressão do navegador. O Excel inclui totais, tendência, agrupamento e espera por motivo.
+- Preparar a publicação oficial somente após aprovação da homologação, do ambiente e dos controles operacionais da empresa.

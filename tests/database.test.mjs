@@ -8,30 +8,20 @@ import { test } from 'node:test';
 test('migrations, RLS, transições, idempotência e métricas em Postgres WASM',async()=>{
  const db=new PGlite();
  try {
- await db.exec(`
-  create role anon; create role authenticated;
-  create schema auth; create table auth.users(id uuid primary key);
-  create function auth.uid() returns uuid language sql stable as $$
-    select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid
-  $$;
-  grant usage on schema auth to authenticated,anon;
-  create schema storage; create table storage.buckets(id text primary key,name text,public boolean,file_size_limit int,allowed_mime_types text[]);
-  create table storage.objects(bucket_id text,name text); alter table storage.objects enable row level security;
-  create schema realtime; create table realtime.messages(id int); alter table realtime.messages enable row level security;
-  create function realtime.topic() returns text language sql as $$select 'revisao:board'::text$$;
-  create function realtime.send(jsonb,text,text,boolean) returns void language sql as $$select$$;
- `);
+ await db.exec(await readFile(new URL('./support/supabase-stubs.sql',import.meta.url),'utf8'));
  const root=new URL('../supabase/migrations/',import.meta.url);
  for(const file of (await readdir(root)).sort())await db.exec(await readFile(new URL(file,root),'utf8'));
  const ids={revisor:'00000000-0000-4000-8000-000000000001',admin:'00000000-0000-4000-8000-000000000002',blocked:'00000000-0000-4000-8000-000000000003'};
  for(const [role,id] of Object.entries(ids)){
   await db.query('insert into auth.users values($1)',[id]);
+  await db.query('insert into auth.sessions values($1,$1)',[id]);
   await db.query('insert into public.profiles(id,login,full_name,role,must_change_password) values($1,$2,$2,$3,$4)',[id,role,role==='admin'?'admin':'revisor',role==='blocked']);
  }
  const scalar=async(sql,params=[])=>Object.values((await db.query(sql,params)).rows[0])[0];
  const machine=await scalar("insert into public.machines(code,name) values('R1','Revisadeira 1') returning id");
  const batch=crypto.randomUUID(), hash='a'.repeat(64);
  await db.query("insert into storage.objects values('microdata-pdfs',$1)",[batch+'/'+hash+'.pdf']);
+ await db.query('select public.attest_import_file($1,$2,$3)',[ids.admin,batch,hash]);
  async function login(role){await db.exec('reset role');await db.query("select set_config('request.jwt.claim.sub',$1,false)",[ids[role]??'']);await db.exec('set role '+(role==='anonymous'?'anon':'authenticated'));}
  await login('anonymous');
  await assert.rejects(()=>scalar("select public.find_piece_by_barcode('1')"),/permission denied/);
@@ -47,6 +37,7 @@ test('migrations, RLS, transições, idempotência e métricas em Postgres WASM'
  const batch2=crypto.randomUUID();
  await db.exec('reset role');
  await db.query("insert into storage.objects values('microdata-pdfs',$1)",[batch2+'/'+hash+'.pdf']);
+ await db.query('select public.attest_import_file($1,$2,$3)',[ids.admin,batch2,hash]);
  await login('admin');
  await scalar('select public.stage_import($1,$2)',[batch2,JSON.stringify([file])]);
  assert.equal((await scalar('select public.commit_import($1,$2)',[batch2,crypto.randomUUID()])).iguais,1);
@@ -70,9 +61,18 @@ test('migrations, RLS, transições, idempotência e métricas em Postgres WASM'
  await assert.rejects(()=>action('finish',id,{actual_meters:50,quality:true}),/VALIDATION/);
  assert.equal((await action('finish',id,{actual_meters:100,quality:true,quality_reason:'Teste'})).inspection.status,'completed');
  assert.equal((await scalar("select public.operational_board('completed')")).count,1);
+ const board=await scalar('select public.board_page($1,$2,$3,$4)',['completed',piece.codigo_barras,30,'{"tear":["01"],"quality":"true"}']);
+ assert.equal(board.count,1);assert.equal(board.rows[0].codigo_barras,piece.codigo_barras);assert.equal(board.meters,100);
+ assert.equal((await scalar('select public.board_page($1,$2,$3,$4)',['waiting','',30,'{}'])).count,0);
  const today=await scalar("select (now() at time zone 'America/Sao_Paulo')::date::text");
  const summary=await scalar('select public.dashboard_summary($1,$1)',[today]);
  assert.equal(summary.pieces,1);assert.equal(summary.second_meters,100);
+ const breakdown=await scalar('select public.dashboard_breakdown($1,$1,$2)',[today,'qualidade']);
+ assert.equal(breakdown.rows[0].label,'teste');
+ assert.equal(breakdown.rows[0].second_meters,100);
+ const history=await scalar('select public.get_history($1,$1,$2,$3)',[today,piece.codigo_barras,'{"status":"completed","tear":["01"]}']);
+ assert.equal(history.length,1);
+ assert.equal(history[0].piece_snapshot.codigo_barras,piece.codigo_barras);
  assert.equal(await scalar('select count(*)::int from public.audit_logs'),0);
  await login('admin');
  if(process.env.TEST_PRIVATE_PDFS){
@@ -90,7 +90,10 @@ test('migrations, RLS, transições, idempotência e métricas em Postgres WASM'
   for(let attempt=0;attempt<2;attempt++){
    const batch=crypto.randomUUID();
    await db.exec('reset role');
-   for(const file of parsedFiles)await db.query("insert into storage.objects values('microdata-pdfs',$1)",[batch+'/'+file.sha256+'.pdf']);
+   for(const file of parsedFiles){
+    await db.query("insert into storage.objects values('microdata-pdfs',$1)",[batch+'/'+file.sha256+'.pdf']);
+    await db.query('select public.attest_import_file($1,$2,$3)',[ids.admin,batch,file.sha256]);
+   }
    await login('admin');
    await scalar('select public.stage_import($1,$2)',[batch,JSON.stringify(parsedFiles)]);
    const result=await scalar('select public.commit_import($1,$2)',[batch,crypto.randomUUID()]);
@@ -99,5 +102,87 @@ test('migrations, RLS, transições, idempotência e métricas em Postgres WASM'
    assert.equal(await scalar('select count(*)::int from public.inspections'),1);
   }
  }
+ await login('revisor');
+ await assert.rejects(()=>scalar('select public.manage_profile($1,$2,$3,$4,$5)',[ids.revisor,ids.revisor,'reset','{}','Teste']),/permission denied/);
+ await db.exec('reset role');
+ const manage=(target,operation,patch)=>scalar('select public.manage_profile($1,$2,$3,$4,$5)',[ids.admin,target,operation,JSON.stringify(patch),'Teste']);
+ await assert.rejects(()=>manage(ids.admin,'edit',{active:false,full_name:'Admin',role:'admin'}),/último administrador/);
+ await manage(ids.revisor,'reset',{});
+ await login('revisor');
+ assert.equal(await scalar('select public.current_session_is_active()'),false);
+ await assert.rejects(()=>scalar('select public.find_piece_by_barcode($1)',[piece.codigo_barras]),/FORBIDDEN/);
+ await db.exec('reset role');
+ await manage(ids.revisor,'reset_done',{});
+ await db.query('insert into auth.sessions values($1,$1)',[ids.revisor]);
+ await scalar('select public.manage_profile($1,$1,$2,$3,$4)',[ids.revisor,'complete',JSON.stringify({session_id:ids.revisor}),null]);
+ await login('revisor');
+ assert.equal((await scalar('select public.find_piece_by_barcode($1)',[piece.codigo_barras])).found,true);
+ await login('admin');
+ assert.equal(await scalar('select public.update_setting($1,$2,$3)',['variance_percent',12,'Ajuste sintético']),12);
+ const original=await scalar('select updated_at::text from public.fabric_pieces where id=$1',[scan.piece.id]);
+ const patch=JSON.stringify({cliente:'Cliente sintético',numero_op:'OP-TESTE-001'});
+ await scalar('select public.correct_piece($1,$2,$3,$4,$5)',[scan.piece.id,patch,original,'Teste de versão',crypto.randomUUID()]);
+ await assert.rejects(()=>scalar('select public.correct_piece($1,$2,$3,$4,$5)',[scan.piece.id,patch,original,'Versão antiga',crypto.randomUUID()]),/cadastro alterado/);
+ assert.equal((await scalar('select public.get_history($1,$1,$2,$3)',[today,piece.codigo_barras,'{}']))[0].piece_snapshot.cliente,null);
+ await db.exec('reset role');
+ const batchTiming=await db.query(`
+  insert into public.fabric_pieces(codigo_barras,tear,artigo,situacao_microdata,cor,batidas,descricao_artigo,descricao_completa,metragem_prevista,item,numero_peca,ligamento_tear,source_item_id)
+  select (930000000000000+g)::text,'01','0001','000','01',8.5,'Sintético','Sintético',100,'1','1','TELA',source_item_id
+  from generate_series(1,11) g cross join (select source_item_id from public.fabric_pieces limit 1) as source returning id
+ `);
+ const otherReason=await scalar("select id from public.pause_reasons where code='SHIFT_END'");
+ await db.transaction(async tx=>{
+  for(const [i,row] of batchTiming.rows.entries()){
+   const single=i===10;
+   const day=single?'2026-04-07':'2026-04-06';
+   const started=day+'T08:00:00-03:00', finished=day+'T08:45:00-03:00';
+   const second=i<2;
+   const actual=second?75:i===9?150:100;
+   const {rows:[entry]}=await tx.query(`insert into public.inspections(piece_id,started_by,current_reviewer_id,current_machine_id,finished_by,status,started_at,finished_at,expected_meters,actual_meters,is_second_quality,second_quality_reason,is_current_result,piece_snapshot)
+    values($1,$2,$2,$3,$2,'completed',$4,$5,100,$6,$7,$8,false,'{}') returning id`,[row.id,ids.admin,machine,started,finished,actual,second,second?'Sintético':null]);
+   const segment=(start,end)=>tx.query('insert into public.inspection_segments(inspection_id,reviewer_id,machine_id,started_at,ended_at) values($1,$2,$3,$4,$5)',[entry.id,ids.admin,machine,start,end]);
+   if(single){
+    await segment(started,day+'T08:15:00-03:00');
+    await tx.query(`insert into public.inspection_pauses(inspection_id,reason_id,reason_snapshot,started_by,ended_by,machine_id,started_at,ended_at)
+     values($1,$2,'Fim de turno',$3,$3,$4,$5,$6)`,[entry.id,otherReason,ids.admin,machine,day+'T08:15:00-03:00',day+'T08:25:00-03:00']);
+    await segment(day+'T08:25:00-03:00',finished);
+   }else{await segment(started,finished);}
+   await tx.query('update public.inspections set is_current_result=true where id=$1',[entry.id]);
+  }
+ });
+ await login('admin');
+ const cohort=await scalar('select public.dashboard_summary($1,$1)',['2026-04-06']);
+ assert.equal(cohort.pieces,10);assert.equal(cohort.meters,1000);
+ assert.equal(cohort.second_pieces/cohort.pieces,.2);assert.equal(cohort.second_meters/cohort.meters,.15);
+ const duration=await scalar('select public.dashboard_summary($1,$1)',['2026-04-07']);
+ assert.equal(duration.pauses[0].seconds,600);assert.ok(Math.abs(duration.net_hours*60-35)<.0001);
+ assert.ok(Math.abs(duration.productivity-171.4286)<.0001);
+ const [timed]=await scalar('select public.get_history($1,$1,$2,$3)',['2026-04-07','','{}']);
+ const timeline=await scalar('select public.inspection_timeline($1)',[timed.id]);
+ const malformed=timeline.map((t,i)=>i===1?{...t,started_at:'2026-04-07T08:16:00-03:00'}:t);
+ const repair=intervals=>scalar('select public.correct_inspection_timing($1,$2,$3,$4,$5)',[timed.id,timed.updated_at,'Ajuste sintético',JSON.stringify(intervals),crypto.randomUUID()]);
+ await assert.rejects(()=>repair(malformed),/intervalos contínuos/);
+ const corrected=timeline.map((t,i)=>i===0?{...t,started_at:'2026-04-07T08:05:00-03:00'}:t);
+ await repair(corrected);
+ const after=await scalar('select public.dashboard_summary($1,$1)',['2026-04-07']);
+ assert.equal(after.pieces,1);assert.equal(after.meters,100);assert.equal(after.productivity,200);
+ const pendingBatch=crypto.randomUUID();
+ await db.exec('reset role');
+ await db.query("insert into storage.objects values('microdata-pdfs',$1)",[pendingBatch+'/'+hash+'.pdf']);
+ await login('admin');
+ const newFile={...file,pieces:[{...file.pieces[0],normalized:{...piece,cliente:'Correção da nova origem'}}]};
+ await assert.rejects(()=>scalar('select public.stage_import($1,$2)',[pendingBatch,JSON.stringify([newFile])]),/validação do original pendente/);
+ await db.exec('reset role');
+ await db.query('select public.attest_import_file($1,$2,$3)',[ids.admin,pendingBatch,hash]);
+ await login('admin');
+ await scalar('select public.stage_import($1,$2)',[pendingBatch,JSON.stringify([newFile])]);
+ assert.ok((await scalar('select public.ready_imports()')).some(row=>row.id===pendingBatch));
+ assert.equal((await scalar('select public.commit_import($1,$2)',[pendingBatch,crypto.randomUUID()])).conflitos,1);
+ const [conflict]=await scalar('select public.import_conflicts($1)',[pendingBatch]);
+ assert.equal(conflict.current_piece.cliente,'Cliente sintético');
+ const resolved=await scalar('select public.resolve_import_conflict($1,$2,$3,$4)',[conflict.id,conflict.expected_version,'Conferência sintética',crypto.randomUUID()]);
+ assert.equal(resolved.cliente,'Correção da nova origem');
+ assert.deepEqual(await scalar('select public.import_conflicts($1)',[pendingBatch]),[]);
+ assert.equal((await scalar('select public.get_history($1,$1,$2,$3)',[today,piece.codigo_barras,'{}']))[0].piece_snapshot.cliente,null);
  }finally{await db.close();}
 });

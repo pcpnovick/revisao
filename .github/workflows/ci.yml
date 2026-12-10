@@ -18,3 +18,12 @@ jobs:
       - run: pnpm lint
       - run: pnpm test
       - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright test
+      - name: PostgreSQL nativo com dados sintéticos
+        run: |
+          mkdir -p .local-postgres
+          cp tests/support/postgres-runtime.package.json .local-postgres/package.json
+          cp tests/support/postgres-runtime.pnpm.yaml .local-postgres/pnpm-workspace.yaml
+          pnpm --dir .local-postgres install
+          node tests/native-postgres.mjs

@@ -8,3 +8,6 @@ minimum_password_length = 12
 enable_signup = false
 [functions.users]
 verify_jwt = false
+
+[functions.verify-import]
+verify_jwt = false

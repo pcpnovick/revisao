@@ -1,0 +1,7 @@
+# Segurança e privacidade
+
+- Auth usa login normalizado convertido em endereço técnico. Mantenha signup público desabilitado. Ative limites de tentativa no serviço de Auth. A senha temporária é individual e no mínimo de 12 caracteres. Revisor e administrador só operam com conta ativa, sessão válida e troca inicial concluída.
+- As Edge Functions validam o token e a sessão e restringem as origens. A chave de serviço vive no ambiente do Supabase. No navegador, use apenas URL e chave publicável. O caminho de operações é autenticado mesmo quando a Edge Function usa verificação JWT no próprio código.
+- Os RPCs limitam o acesso por perfil e escopo. As tabelas de auditoria e as estruturas privadas não aceitam mutação direta pelo frontend. Alteração administrativa exige justificativa nos fluxos de impacto em dados ou permissões. A auditoria não registra senhas, tokens ou segredos.
+- PDFs e dados produtivos ficam no armazenamento privado. URLs de leitura geradas pela tela de administração têm 60 segundos. O hash identifica a origem e é atestado pelo servidor. Mantenha fixtures privadas fora do Git e da CI pública. Autorize acesso conforme o perfil e a finalidade da operação.
+- A conta conectada ao Supabase oficial deve ter permissões mínimas compatíveis com seu trabalho. Valide RLS, canais privados, CORS e Storage na homologação e revise os resultados com o responsável por dados. Combine retenção, descarte, acesso, incidente e restauração com a empresa e registre essa decisão na homologação.

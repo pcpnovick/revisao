@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {lazy,Suspense,useEffect,useRef,useState} from 'react';
 import type {FormEvent,ReactNode} from 'react';
 import {Barcode, LayoutGrid, ChartNoAxesCombined, ClipboardList, FileUp, LogOut, Settings, History, Users} from 'lucide-react';
 import type {Session} from '@supabase/supabase-js';
@@ -9,6 +9,13 @@ import './style.css';
 import {createRoot} from 'react-dom/client';
 
 const logo=import.meta.env.BASE_URL+'logo-ecosimple.webp';
+const ProductionChart=lazy(()=>import('./Charts').then(module=>({default:module.ProductionChart})));
+const PauseChart=lazy(()=>import('./Charts').then(module=>({default:module.PauseChart})));
+const settingNames:Record<string,string>={concluded_days:'Dias de concluídas no quadro',variance_percent:'Alerta de divergência (%)',long_running_hours:'Alerta de revisão em execução (horas)',long_paused_hours:'Alerta de peça pausada (horas)'};
+async function appSettings(){
+ const result=await list<{key:string;value:number}>('app_settings','key,value',0,'key');
+ return Object.fromEntries(result.map(row=>[row.key,row.value]));
+}
 const pages=[
  ['terminal','Terminal',Barcode],['abertos','Apontamentos em aberto',ClipboardList],['gestao','Gestão visual',LayoutGrid],
  ['historico','Histórico',History],['producao','Produção',ChartNoAxesCombined],['qualidade','Qualidade',ChartNoAxesCombined],
@@ -40,6 +47,17 @@ function useRead<T>(load:()=>Promise<T>,deps:unknown[]){
  },deps);
  return {data,error};
 }
+function useLiveRevision(enabled:boolean){
+ const [live,setLive]=useState(0);
+ useEffect(()=>{
+  if(!enabled)return;
+  let timer:ReturnType<typeof setTimeout>;
+  const invalidate=()=>{clearTimeout(timer);timer=setTimeout(()=>setLive(n=>n+1),250);};
+  const channel=db.channel('revisao:board',{config:{private:true}}).on('broadcast',{event:'changed'},invalidate).subscribe(status=>{if(status==='SUBSCRIBED')invalidate();});
+  return()=>{clearTimeout(timer);void db.removeChannel(channel);};
+ },[enabled]);
+ return live;
+}
 async function list<T>(table:string,columns='*',page=0,order='id'){
  const {data,error}=await db.from(table).select(columns).order(order,{ascending:false}).range(page*25,page*25+24);
  if(error)throw error;
@@ -62,6 +80,14 @@ function App(){
   if(error)throw error;
   return data as Profile;
  },[session?.user.id,refresh]);
+ const ready=Boolean(session&&profile?.id===session.user.id&&profile.active&&!profile.must_change_password);
+ const live=useLiveRevision(ready);
+ const {data:pending}=useRead(async()=>{
+  if(!ready||profile?.role!=='admin')return 0;
+  const {count,error}=await db.from('pcp_requests').select('id',{count:'exact',head:true}).eq('status','pending');
+  if(error)throw error;
+  return count??0;
+ },[ready,profile?.role,refresh,live]);
  useEffect(()=>{
   void db.auth.getSession().then(({data})=>setSession(data.session));
   const {data:{subscription}}=db.auth.onAuthStateChange((_event,next)=>setSession(next));
@@ -80,10 +106,10 @@ function App(){
  const allowed=profile.role==='admin'?pages:pages.slice(0,8);
  const [route,title]=allowed.find(([path])=>hash.split('?')[0]==='#/'+path)??(profile.role==='admin'?pages[2]:pages[0]);
  return <div className="shell"><aside className="sidebar"><div className="brand"><img src={logo} alt="Ecosimple"/></div>
- <nav aria-label="Menu principal">{allowed.map(([path,label,Icon])=><button key={path} title={label} aria-label={label} aria-current={path===route?'page':undefined} className={path===route?'active':''} onClick={()=>{location.hash='/'+path;}}><Icon size={18}/><span>{label}</span></button>)}</nav></aside>
+ <nav aria-label="Menu principal">{allowed.map(([path,label,Icon])=><button key={path} title={label} aria-label={path==='pcp'&&pending?label+' · '+pending+' pendentes':label} aria-current={path===route?'page':undefined} className={path===route?'active':''} onClick={()=>{location.hash='/'+path;}}><Icon size={18}/><span>{label}{path==='pcp'&&pending?' · '+pending:''}</span></button>)}</nav></aside>
  <div><header className="top"><span className="crumb">Revisão / {title}</span><div className="identity"><strong>{profile.full_name}</strong><button aria-label="Sair" onClick={()=>void logout()}><LogOut size={16}/></button></div></header>
  <main className="workspace"><h1>{title}</h1>{!online&&<Notice error="Sem conexão. Reconecte para registrar operações."/>}
- <Screen key={profile.id+route} route={route} actor={profile} refresh={refresh} online={online}/></main></div></div>;
+ <Screen key={profile.id+route} route={route} actor={profile} refresh={refresh+live} online={online}/></main></div></div>;
 }
 function Login(){
  const task=useTask();
@@ -108,7 +134,7 @@ function Password({done,logout}:{done:()=>void;logout:()=>Promise<void>}){
  <label>Confirme a senha<input type="password" autoComplete="new-password" required value={confirm} onChange={e=>setConfirm(e.target.value)}/></label><Notice error={task.error}/><button className="primary" disabled={task.busy}>Salvar senha</button><button type="button" onClick={()=>void logout()}>Sair</button></form></div>;
 }
 function Screen({route,actor,refresh,online}:{route:string;actor:Profile;refresh:number;online:boolean}){
- if(route==='terminal')return <Terminal actor={actor} online={online}/>;
+ if(route==='terminal')return <Terminal actor={actor} online={online} refresh={refresh}/>;
  if(['gestao','abertos'].includes(route))return <Board open={route==='abertos'} refresh={refresh}/>;
  if(['producao','qualidade','paradas','relatorios'].includes(route))return <Dashboard route={route} admin={actor.role==='admin'}/>;
  if(route==='importar')return <Importer actor={actor}/>;
@@ -116,10 +142,14 @@ function Screen({route,actor,refresh,online}:{route:string;actor:Profile;refresh
 }
 
 const describe=(name:string,value:ReactNode)=><div key={name}><dt>{name}</dt><dd>{value||'—'}</dd></div>;
-function Terminal({actor,online}:{actor:Profile;online:boolean}){
+function Terminal({actor,online,refresh}:{actor:Profile;online:boolean;refresh:number}){
  const task=useTask();
  const {data:machines,error:machineError}=useRead(()=>references<Machine>('machines','id,code,name'),[]);
  const {data:reasons}=useRead(()=>references<PauseReason>('pause_reasons','id,name,requires_details'),[]);
+ const {data:settings}=useRead(appSettings,[]);
+ const {data:inbox}=useRead(()=>rpc<{id:string;barcode:string;resolved_at:string}[]>('pcp_inbox',{}),[refresh]);
+ const [seen,setSeen]=useState<string[]>([]);
+ const resolved=inbox?.find(message=>!seen.includes(message.id));
  const [machine,setMachine]=useState(localStorage.getItem('revisao-machine')||'');
  const [code,setCode]=useState(new URLSearchParams(location.hash.split('?')[1]).get('codigo')||'');
  const [confirmed,setConfirmed]=useState(false);
@@ -127,14 +157,30 @@ function Terminal({actor,online}:{actor:Profile;online:boolean}){
  const [reason,setReason]=useState('');const [details,setDetails]=useState('');
  const [actual,setActual]=useState('');const [quality,setQuality]=useState('');const [qualityReason,setQualityReason]=useState('');const [observations,setObservations]=useState('');
  const [transfer,setTransfer]=useState('');const [clock,setClock]=useState(Date.now());
+ const [adminReason,setAdminReason]=useState('');
  const input=useRef<HTMLInputElement>(null);
  const lookup=async(barcode:string)=>{setScan(await rpc<Scan>('find_piece_by_barcode',{code:barcode.trim()}));};
  useEffect(()=>{if(code)void task.run(()=>lookup(code));},[]);
  useEffect(()=>{if(!scan?.inspection)return;const timer=setInterval(()=>setClock(Date.now()),1000);return()=>clearInterval(timer);},[scan?.inspection]);
+ const draftId=scan?.inspection?.id;
+ const draftKey=draftId?'revisao:'+actor.id+':finish-form:'+draftId:null;
+ function saveFinish(values:{actual:string;quality:string;qualityReason:string;observations:string}){
+  if(draftKey)sessionStorage.setItem(draftKey,JSON.stringify({...values,expires:Date.now()+12*3600000}));
+ }
+ useEffect(()=>{
+  setActual('');setQuality('');setQualityReason('');setObservations('');
+  if(!draftKey)return;
+  try{
+   const saved=JSON.parse(sessionStorage.getItem(draftKey)??'null');
+   if(saved&&Date.now()<saved.expires){setActual(saved.actual);setQuality(saved.quality);setQualityReason(saved.qualityReason);setObservations(saved.observations);}
+   else if(saved){sessionStorage.removeItem(draftKey);}
+  }catch{sessionStorage.removeItem(draftKey);}
+ },[draftKey]);
  function act(operation:string,target:string,data:Record<string,unknown>){void task.run(async()=>{
   const args={operation,target,data};const key=requestKey(actor.id,operation,args);
   await rpc('inspection_action',{...args,request_id:key.id});key.done();
   if(operation==='finish'){
+   if(draftKey)sessionStorage.removeItem(draftKey);
    setNotice('Revisão concluída · '+code+' · '+meters(decimal(actual)));setScan(undefined);setCode('');setActual('');setQuality('');setQualityReason('');setObservations('');input.current?.focus();
   }else await lookup(code);
  });}
@@ -149,6 +195,7 @@ function Terminal({actor,online}:{actor:Profile;online:boolean}){
  <form className="scan stack" onSubmit={e=>{e.preventDefault();setScan(undefined);setNotice('');void task.run(()=>lookup(code));}}>
  <label>OP / Código de barras<input ref={input} autoFocus required autoComplete="off" value={code} onChange={e=>{setCode(e.target.value);setScan(undefined);}}/></label><button className="primary" disabled={inactive}>{task.busy?'Aguarde…':'Buscar peça'}</button></form>
  <Notice error={task.error||machineError}/>{notice&&<p role="status" className="success">{notice}</p>}
+ {resolved&&<div className="success stack"><p role="status">O PCP cadastrou a peça {resolved.barcode}.</p><div className="actions"><button disabled={inactive} onClick={()=>{setCode(resolved.barcode);setSeen(items=>[...items,resolved.id]);void task.run(()=>lookup(resolved.barcode));}}>Consultar peça</button><button onClick={()=>setSeen(items=>[...items,resolved.id])}>Dispensar aviso</button></div></div>}
  {scan&&!scan.found&&<><p className="alert">Peça não cadastrada. Solicite ao PCP o cadastro da peça.</p><button disabled={inactive||!validMachine} onClick={()=>void task.run(async()=>{
   const args={code:code.trim(),machine};const key=requestKey(actor.id,'pcp',args);const result=await rpc<{found:boolean}>('request_piece_registration',{...args,request_id:key.id});key.done();
   if(result.found)await lookup(code);else setNotice('Solicitação registrada para o PCP.');
@@ -171,41 +218,61 @@ function Terminal({actor,online}:{actor:Profile;online:boolean}){
  <label>Detalhes<input required={reasons?.find(r=>r.id===reason)?.requires_details} value={details} onChange={e=>setDetails(e.target.value)}/></label><button disabled={inactive}>Pausar</button></form>
  <form className="stack" onSubmit={e=>{e.preventDefault();if(actualNumber===null||actualNumber<=0)return;
   const difference=Math.abs(actualNumber-p.metragem_prevista);
-  if(p.metragem_prevista>0&&difference/p.metragem_prevista>.1&&!window.confirm('A diferença supera 10%. Confirma a metragem?'))return;
+  const threshold=settings?.variance_percent??10;
+  if(p.metragem_prevista>0&&difference/p.metragem_prevista*100>threshold&&!window.confirm('A diferença supera '+threshold+'%. Confirma a metragem?'))return;
   act('finish',i.id,{actual_meters:actualNumber,quality:quality==='yes',quality_reason:qualityReason,observations});
  }}><h2>Finalizar revisão</h2>
- <label>Metros revisados<input inputMode="decimal" required value={actual} onChange={e=>setActual(e.target.value)} aria-invalid={!!actual&&(actualNumber===null||actualNumber<=0)}/></label>
+ <label>Metros revisados<input inputMode="decimal" required value={actual} onChange={e=>{setActual(e.target.value);saveFinish({actual:e.target.value,quality,qualityReason,observations});}} aria-invalid={!!actual&&(actualNumber===null||actualNumber<=0)}/></label>
  {actualNumber!==null&&<small>Diferença de {meters(Math.abs(actualNumber-p.metragem_prevista))}</small>}
- <label>Segunda qualidade?<select required value={quality} onChange={e=>{setQuality(e.target.value);setQualityReason('');}}><option value="">Selecione</option><option value="no">Não</option><option value="yes">Sim</option></select></label>
- {quality==='yes'&&<label>Motivo da segunda qualidade<input required value={qualityReason} onChange={e=>setQualityReason(e.target.value)}/></label>}
- <label>Observações<textarea value={observations} onChange={e=>setObservations(e.target.value)}/></label>
+ <label>Segunda qualidade?<select required value={quality} onChange={e=>{setQuality(e.target.value);setQualityReason('');saveFinish({actual,quality:e.target.value,qualityReason:'',observations});}}><option value="">Selecione</option><option value="no">Não</option><option value="yes">Sim</option></select></label>
+ {quality==='yes'&&<label>Motivo da segunda qualidade<input required value={qualityReason} onChange={e=>{setQualityReason(e.target.value);saveFinish({actual,quality,qualityReason:e.target.value,observations});}}/></label>}
+ <label>Observações<textarea value={observations} onChange={e=>{setObservations(e.target.value);saveFinish({actual,quality,qualityReason,observations:e.target.value});}}/></label>
  <button className="primary" disabled={inactive||!actualNumber||!quality}>Finalizar</button></form></>}
+ {actor.role==='admin'&&i&&<form className="stack" onSubmit={e=>{
+  e.preventDefault();if(!adminReason.trim())return;
+  if(scan.status==='completed')act('authorize',p.id,{reason:adminReason.trim()});
+  else if(window.confirm('Confirma o cancelamento da revisão em aberto?'))act('cancel',i.id,{reason:adminReason.trim()});
+ }}><label>Justificativa administrativa<input value={adminReason} onChange={e=>setAdminReason(e.target.value)} required/></label>
+ <button disabled={inactive}>{scan.status==='completed'?'Autorizar reinspeção':'Cancelar revisão'}</button></form>}
  </Panel>}</div>;
 }
-interface Card {codigo_barras:string;descricao_completa:string;cliente:string;pedido:string;artigo:string;metragem_prevista:number;actual_meters:number|null;machine:string|null;reviewer:string|null;pause_reason:string|null}
+interface Card {codigo_barras:string;descricao_completa:string;cliente:string;pedido:string;artigo:string;metragem_prevista:number;actual_meters:number|null;machine:string|null;reviewer:string|null;pause_reason:string|null;numero_op:string|null;tear:string;cor:string;situacao_microdata:string;item:string;numero_peca:string;started_at:string|null;finished_at:string|null;is_second_quality:boolean|null;elapsed_seconds:number|null;age_warning:boolean}
+const boardDimensions:Record<string,string>={tear:'Tear',artigo:'Artigo',cor:'Cor',cliente:'Cliente',pedido:'Pedido',item:'Item',numero_peca:'Nº peça',ligamento_tear:'Ligamento',situacao_microdata:'SIT.',revisor:'Revisor final',revisadeira:'Revisadeira',motivo:'Motivo de pausa'};
 function Board({open,refresh}:{open:boolean;refresh:number}){
  const [search,setSearch]=useState('');const [filter,setFilter]=useState('');const [days,setDays]=useState(30);
- const [live,setLive]=useState(0);
- useEffect(()=>{
-  let timer:ReturnType<typeof setTimeout>;
-  const invalidate=()=>{clearTimeout(timer);timer=setTimeout(()=>setLive(n=>n+1),250);};
-  const channel=db.channel('revisao:board',{config:{private:true}}).on('broadcast',{event:'changed'},invalidate).subscribe(status=>{if(status==='SUBSCRIBED')invalidate();});
-  return()=>{clearTimeout(timer);void db.removeChannel(channel);};
- },[]);
- return <><form className="toolbar" onSubmit={e=>{e.preventDefault();setFilter(search.trim());}}><label>Buscar peça<input value={search} maxLength={120} onChange={e=>setSearch(e.target.value)} placeholder="Código, artigo, cliente ou pedido"/></label>
- {!open&&<label>Concluídas nos últimos dias<input type="number" min="1" max="366" required value={days} onChange={e=>setDays(+e.target.value)}/></label>}<button>Aplicar</button></form>
- <div className="board">{(open?['running','paused']:['waiting','running','paused','completed']).map(state=><Column key={state+filter+days} state={state} search={filter} days={days} revision={refresh+live}/>)}</div></>;
+ const [criteria,setCriteria]=useState<Record<string,string[]|boolean|string>>({});
+ const [formVersion,setFormVersion]=useState(0);
+ const {data:settings}=useRead(appSettings,[refresh]);
+ useEffect(()=>{if(settings?.concluded_days)setDays(settings.concluded_days);},[settings?.concluded_days]);
+ return <><form className="toolbar" key={formVersion} onSubmit={e=>{
+  e.preventDefault();const input=new FormData(e.currentTarget), data:Record<string,string[]|boolean|string>={};
+  for(const key of Object.keys(boardDimensions)){const values=String(input.get(key)??'').split(',').map(value=>value.trim()).filter(Boolean);if(values.length)data[key]=values;}
+  if(input.get('quality'))data.quality=String(input.get('quality'));if(input.get('own'))data.own=true;
+  setCriteria(data);setFilter(search.trim());
+ }}><label>Buscar peça<input value={search} maxLength={120} onChange={e=>setSearch(e.target.value)} placeholder="Código, artigo, cliente ou pedido"/></label>
+ {!open&&<label>Concluídas nos últimos dias<input type="number" min="1" max="366" required value={days} onChange={e=>setDays(+e.target.value)}/></label>}
+ {open&&<label><input type="checkbox" name="own"/> Minhas revisões</label>}
+ <details><summary>Mais filtros</summary><div className="form-grid">{Object.entries(boardDimensions).map(([key,label])=><label key={key}>{label}<input name={key} placeholder="Valores separados por vírgula"/></label>)}
+ <label>Qualidade<select name="quality"><option value="">Todas</option><option value="false">Primeira</option><option value="true">Segunda</option></select></label></div></details>
+ <button className="primary">Aplicar</button><button type="button" onClick={()=>{setSearch('');setFilter('');setDays(settings?.concluded_days??30);setCriteria({});setFormVersion(n=>n+1);}}>Limpar filtros</button>
+ {!!Object.keys(criteria).length&&<div className="tags">{Object.entries(criteria).map(([key,value])=><span className="tag" key={key}>{boardDimensions[key]??(key==='own'?'Minhas revisões':'Qualidade')}{Array.isArray(value)?' · '+value.join(', '):key==='quality'?value==='true'?' · Segunda':' · Primeira':''}</span>)}</div>}</form>
+ <div className="board">{(open?['running','paused']:['waiting','running','paused','completed']).map(state=><Column key={state+filter+days+JSON.stringify(criteria)} state={state} search={filter} days={days} filters={criteria} revision={refresh}/>)}</div></>;
 }
-function Column({state,search,days,revision}:{state:string;search:string;days:number;revision:number}){
+function Column({state,search,days,filters,revision}:{state:string;search:string;days:number;filters:Record<string,unknown>;revision:number}){
  const [page,setPage]=useState(0);
- const {data,error}=useRead(()=>rpc<{rows:Card[];count:number;meters:number}>('operational_board',{state,search,days,page_number:page}),[state,search,days,page,revision]);
+ const [cursors,setCursors]=useState<string[]>([]);
+ const {data,error}=useRead(()=>rpc<{rows:Card[];count:number;meters:number;next_cursor:string|null}>('board_page',{state,search,days,filters,cursor_code:cursors[page-1]??null}),[state,search,days,page,revision,filters,cursors]);
  return <section className="column"><header className="column-head"><div><h2>{states[state]}</h2><span className="count">{data?.count??'—'}</span></div><div>{state==='completed'?'Realizado':'Previsto'} <strong>{meters(data?.meters)}</strong></div></header>
  <div className="column-body"><Notice error={error}/>{!data&&!error&&<small>Carregando…</small>}
  {data?.rows.length===0&&<p className="empty">Nenhuma peça.</p>}
  {data?.rows.map(card=><article className="card" key={card.codigo_barras}><a href={'#/terminal?codigo='+encodeURIComponent(card.codigo_barras)}>{card.codigo_barras}</a><strong>{card.descricao_completa}</strong>
- <span>{card.cliente} · {card.pedido}</span><small>{[card.machine,card.reviewer,card.pause_reason].filter(Boolean).join(' · ')}</small>
+ <span>{[card.cliente,card.pedido,card.numero_op].filter(Boolean).join(' · ')}</span><small>{[card.machine,card.reviewer,card.pause_reason].filter(Boolean).join(' · ')}</small>
+ <small>Tear {card.tear} · Cor {card.cor} · SIT. {card.situacao_microdata} · Item {card.item} / Peça {card.numero_peca}</small>
+ {card.started_at&&<small>Início {dateTime(card.started_at)}{card.finished_at?' · Fim '+dateTime(card.finished_at):''}{card.elapsed_seconds!=null?' · '+Math.round(card.elapsed_seconds/60)+' min':''}</small>}
+ {card.is_second_quality!==null&&<span className={'tag '+(card.is_second_quality?'late':'ontime')}>{card.is_second_quality?'Segunda qualidade':'Primeira qualidade'}</span>}
+ {card.age_warning&&<span className="tag near">Acima do tempo de alerta</span>}
  <div className="card-foot">{card.artigo}<strong>{meters(card.actual_meters??card.metragem_prevista)}</strong></div></article>)}</div>
- <div className="pager"><button disabled={page===0} onClick={()=>setPage(page-1)}>Anterior</button><button disabled={!data||(page+1)*25>=data.count} onClick={()=>setPage(page+1)}>Próxima</button></div></section>;
+ <div className="pager"><button disabled={page===0} onClick={()=>setPage(page-1)}>Anterior</button><button disabled={!data?.next_cursor||(page+1)*25>=data.count} onClick={()=>{if(data?.next_cursor){setCursors(previous=>[...previous.slice(0,page),data.next_cursor!]);setPage(page+1);}}}>Próxima</button></div></section>;
 }
 
 interface Summary {pieces:number;meters:number;expected:number;second_pieces:number;second_meters:number;net_hours:number;productivity:number|null;trend:{day:string;pieces:number;meters:number;second_meters:number|null}[];pauses:{reason:string;seconds:number}[]}
@@ -213,7 +280,18 @@ const isoDay=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'})
 function Dashboard({route,admin}:{route:string;admin:boolean}){
  const today=isoDay();const [first,setFirst]=useState(today);const [last,setLast]=useState(today);
  const [range,setRange]=useState([today,today]);
+ const [dimension,setDimension]=useState(route==='qualidade'?'qualidade':'dia');
  const {data,error}=useRead(()=>rpc<Summary>('dashboard_summary',{first_day:range[0],last_day:range[1]}),range);
+ const {data:breakdown,error:breakdownError}=useRead(()=>rpc<{activity_hours:number;rows:{label:string;pieces:number;meters:number;expected:number;second_meters:number}[]}>('dashboard_breakdown',{first_day:range[0],last_day:range[1],dimension}),[...range,dimension]);
+ function preset(value:string){
+  const now=new Date(today+'T00:00:00Z');
+  const begin=new Date(now);const end=new Date(now);
+  if(value==='Ontem'){begin.setUTCDate(begin.getUTCDate()-1);end.setUTCDate(end.getUTCDate()-1);}
+  if(value==='Semana'){begin.setUTCDate(begin.getUTCDate()-(begin.getUTCDay()+6)%7);end.setTime(begin.getTime()+6*86400000);}
+  if(value==='Mês'){begin.setUTCDate(1);end.setUTCMonth(end.getUTCMonth()+1,0);}
+  const start=begin.toISOString().slice(0,10), finish=end.toISOString().slice(0,10);
+  setFirst(start);setLast(finish);setRange([start,finish]);
+ }
  const num=(value:number|null|undefined)=>value==null?'—':Number(value).toLocaleString('pt-BR',{maximumFractionDigits:2});
  const share=(value:number,total:number)=>total?num(value*100/total)+'%':'—';
  const exportTask=useTask();
@@ -223,28 +301,46 @@ function Dashboard({route,admin}:{route:string;admin:boolean}){
   sheet.addRow(['ECOSIMPLE Revisão',...range]);sheet.addRow(['Data','Peças','Metros','Metros segunda']);
   for(const row of data.trend)sheet.addRow([row.day,row.pieces,row.meters,row.second_meters??0]);
   sheet.addRow(['Total',data.pieces,data.meters,data.second_meters]);
+  const detail=workbook.addWorksheet('Agrupamento');detail.addRow([dimension,'Peças','Realizado','Previsto','Segunda']);
+  for(const row of breakdown?.rows??[])detail.addRow([row.label,row.pieces,row.meters,row.expected,row.second_meters]);
+  const pauses=workbook.addWorksheet('Paradas');pauses.addRow(['Motivo','Horas de espera']);
+  for(const row of data.pauses)pauses.addRow([row.reason,row.seconds/3600]);
+  workbook.created=new Date();
   const buffer=await workbook.xlsx.writeBuffer();const url=URL.createObjectURL(new Blob([new Uint8Array(buffer)]));const a=document.createElement('a');a.href=url;a.download='ecosimple-revisao.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
  });}
- return <><form className="toolbar" onSubmit={e=>{e.preventDefault();setRange([first,last]);}}><label>Data inicial<input type="date" value={first} required onChange={e=>setFirst(e.target.value)}/></label><label>Data final<input type="date" value={last} min={first} required onChange={e=>setLast(e.target.value)}/></label><button className="primary">Aplicar período</button></form>
- <Notice error={error||exportTask.error}/>{!data&&!error&&<p>Carregando indicadores…</p>}{data&&<>
+ return <><form className="toolbar" onSubmit={e=>{e.preventDefault();setRange([first,last]);}}><label>Data inicial<input type="date" value={first} required onChange={e=>setFirst(e.target.value)}/></label><label>Data final<input type="date" value={last} min={first} required onChange={e=>setLast(e.target.value)}/></label><button className="primary">Aplicar período</button>{['Hoje','Ontem','Semana','Mês'].map(value=><button type="button" key={value} onClick={()=>preset(value)}>{value}</button>)}</form>
+ <Notice error={error||breakdownError||exportTask.error}/>{!data&&!error&&<p>Carregando indicadores…</p>}{data&&<>
+ <header className="print-report"><img src={logo} alt="Ecosimple"/><h2>Relatório de revisão</h2><p>Período {range.map(day=>day.split('-').reverse().join('/')).join(' a ')} · Gerado em {dateTime(new Date().toISOString())}</p></header>
  <div className="metrics">{(route==='qualidade'?[
   ['Peças de primeira',num(data.pieces-data.second_pieces)],['Peças de segunda',num(data.second_pieces)],['% peças de segunda',share(data.second_pieces,data.pieces)],['% metros de segunda',share(data.second_meters,data.meters)]
  ]:route==='paradas'?[['Horas de espera das peças',num(data.pauses.reduce((sum,x)=>sum+x.seconds/3600,0))]]:[
   ['Peças concluídas',num(data.pieces)],['Metros revisados',meters(data.meters)],['Metros previstos',meters(data.expected)],['Horas líquidas do grupo concluído',num(data.net_hours)],['Produtividade (m/h)',num(data.productivity)]
  ]).map(([label,value])=><article key={label} className="panel padded"><small>{label}</small><strong>{value}</strong></article>)}</div>
- <Panel>{route==='paradas'?<><h2>Espera por motivo</h2>{data.pauses.map(p=><p key={p.reason}>{p.reason} · {num(p.seconds/3600)} h</p>)}{!data.pauses.length&&<p>Sem dados para o período.</p>}</>:<>
- <h2>Conclusões por dia</h2>{data.trend.map(row=><div key={row.day} className="metric-row"><span>{row.day.split('-').reverse().join('/')}</span><span>{row.pieces} peças</span><span>{meters(row.meters)}</span><span>Segunda · {meters(row.second_meters??0)}</span></div>)}{!data.trend.length&&<p>Sem dados para o período.</p>}</>}
- {route==='relatorios'&&admin&&<div className="actions"><button disabled={exportTask.busy} onClick={exportExcel}>Exportar Excel</button><button onClick={()=>window.print()}>Imprimir relatório / PDF</button></div>}</Panel></>}</>;
+ <Panel>{route==='paradas'?<><h2>Espera por motivo</h2>{!!data.pauses.length&&<Suspense fallback={<p>Carregando gráfico…</p>}><PauseChart rows={data.pauses}/></Suspense>}{data.pauses.map(p=><p key={p.reason}>{p.reason} · {num(p.seconds/3600)} h</p>)}{!data.pauses.length&&<p>Sem dados para o período.</p>}</>:<>
+ <h2>Conclusões por dia</h2>{!!data.trend.length&&<Suspense fallback={<p>Carregando gráfico…</p>}><ProductionChart rows={data.trend}/></Suspense>}{data.trend.map(row=><div key={row.day} className="metric-row"><span>{row.day.split('-').reverse().join('/')}</span><span>{row.pieces} peças</span><span>{meters(row.meters)}</span><span>Segunda · {meters(row.second_meters??0)}</span></div>)}{!data.trend.length&&<p>Sem dados para o período.</p>}</>}
+ {route==='relatorios'&&admin&&<div className="actions"><button disabled={exportTask.busy} onClick={exportExcel}>Exportar Excel</button><button onClick={()=>window.print()}>Imprimir relatório / PDF</button></div>}</Panel>
+ {route!=='paradas'&&<Panel><label>Agrupar conclusões por<select value={dimension} onChange={e=>setDimension(e.target.value)}>{Object.entries({dia:'Dia',semana:'Semana',mes:'Mês',tear:'Tear',artigo:'Artigo',cor:'Cor',cliente:'Cliente',pedido:'Pedido',revisor:'Revisor final',revisadeira:'Revisadeira final',qualidade:'Motivo de segunda qualidade'}).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+ {breakdown&&<><p>Horas registradas dentro do período · {num(breakdown.activity_hours)} h</p>
+ <div className="table-scroll"><table><thead><tr><th>Grupo</th><th>Peças</th><th>Realizado</th><th>Previsto</th><th>Segunda</th></tr></thead><tbody>{breakdown.rows.map(row=><tr key={row.label}><td>{row.label}</td><td>{row.pieces}</td><td>{meters(row.meters)}</td><td>{meters(row.expected)}</td><td>{meters(row.second_meters)}</td></tr>)}</tbody></table></div>{!breakdown.rows.length&&<p>Sem dados para o período.</p>}</>}</Panel>}</>}</>;
 }
 
 type Parsed=Awaited<ReturnType<typeof import('./pdf').readMicrodata>>;
+type ImportRow=Parsed['pieces'][number];
+const editableFields={codigo_barras:'Código de barras',tear:'Tear',artigo:'Artigo',situacao_microdata:'SIT.',cor:'Cor',batidas:'Batidas',descricao_artigo:'Descrição do artigo',descricao_cor:'Complemento de cor',metragem_prevista:'Metragem prevista',rolo_urdume:'Rolo urdume',item:'Item',numero_peca:'Peça',ligamento_tear:'Ligamento',pedido:'Pedido',cliente:'Cliente'} as const;
+type EditableField=keyof typeof editableFields;
 function Importer({actor}:{actor:Profile}){
  const task=useTask();const [files,setFiles]=useState<Parsed[]>([]);const [progress,setProgress]=useState('');const [result,setResult]=useState<Record<string,number>>();
  const [batch,setBatch]=useState<string>();const [search,setSearch]=useState('');const [page,setPage]=useState(0);
+ const [edit,setEdit]=useState<{fi:number;pi:number;row:ImportRow}>();
+ const [recovered,setRecovered]=useState<string>();const [pendingVersion,setPendingVersion]=useState(0);
+ const [reviewed,setReviewed]=useState<string>();
+ const {data:pendingImports,error:pendingError}=useRead(()=>rpc<{id:string;created_at:string;files:number}[]>('ready_imports',{}),[pendingVersion,batch,result]);
+ const {data:reviewable,error:reviewableError}=useRead(()=>rpc<{id:string;committed_at:string;conflicts:number}[]>('reviewable_imports',{}),[pendingVersion,result]);
+ const draft=useRef<{id:string;uploaded:Set<string>}>(null);
  const controller=useRef<AbortController>(null);
  function read(incoming:FileList){void task.run(async()=>{
   if(incoming.length>limits.files)throw new Error('Selecione até 10 arquivos.');
-  setFiles([]);setResult(undefined);setBatch(undefined);setPage(0);
+  setFiles([]);setResult(undefined);setBatch(undefined);setPage(0);setEdit(undefined);draft.current=null;
   const abort=new AbortController();controller.current=abort;
   try{
    const {readMicrodata}=await import('./pdf');const parsed:Parsed[]=[];
@@ -253,14 +349,43 @@ function Importer({actor}:{actor:Profile}){
   }finally{controller.current=null;setProgress('');}
  });}
  const selected=files.flatMap(f=>f.pieces).filter(p=>p.selected);
+ const codes=[...new Set(files.flatMap(f=>f.pieces).map(p=>p.normalized.codigo_barras).filter(Boolean))];
+ const {data:comparison,error:comparisonError}=useRead(()=>codes.length>0?rpc<{codigo_barras:string;snapshot:Record<string,unknown>}[]>('compare_import_codes',{codes}):Promise.resolve([]),[codes.join('|')]);
+ const existing=new Map(comparison?.map(row=>[row.codigo_barras,row.snapshot]));
  const rows=files.flatMap((f,fi)=>f.pieces.map((p,pi)=>({p,fi,pi}))).filter(({p})=>JSON.stringify(p.normalized).toLowerCase().includes(search.toLowerCase()));
+ function editRow(form:HTMLFormElement){
+  if(!edit)return;
+  const source=new FormData(form);
+  const normalized={...edit.row.normalized};
+  const issues:ImportRow['issues']=[];
+  for(const key of Object.keys(editableFields) as EditableField[]){
+   const value=String(source.get(key)??'').trim();
+   if(key==='batidas'||key==='metragem_prevista'){
+    normalized[key]=decimal(value);
+    if(normalized[key]===null)issues.push({field:key,severity:'error',message:'Decimal inválido.'});
+   }else if(key==='rolo_urdume'){normalized[key]=value||null;}
+   else{normalized[key]=value;if(!value&&!['descricao_cor','pedido','cliente'].includes(key))issues.push({field:key,severity:'error',message:'Campo obrigatório.'});}
+  }
+  if(!/^\d{15}$/.test(normalized.codigo_barras))issues.push({field:'codigo_barras',severity:'error',message:'Confirme um código de 15 dígitos.'});
+  if(normalized.metragem_prevista===0)issues.push({field:'metragem_prevista',severity:'warning',message:'Metragem prevista igual a zero.'});
+  if(!normalized.codigo_barras.endsWith(normalized.item.padStart(3,'0')+normalized.numero_peca.padStart(3,'0')))issues.push({field:'codigo_barras',severity:'warning',message:'Sufixo difere do item e da peça.'});
+  normalized.descricao_completa=[normalized.descricao_artigo,normalized.descricao_cor].filter(Boolean).join(' ');
+  setFiles(old=>old.map((f,fi)=>fi!==edit.fi?f:{...f,pieces:f.pieces.map((row,pi)=>pi!==edit.pi?row:{...row,normalized,issues,selected:!issues.some(issue=>issue.severity==='error')})}));
+  setEdit(undefined);
+ }
  function commit(){void task.run(async()=>{
   let id=batch;
   if(!id){
-   id=crypto.randomUUID();
+   const pending=draft.current??{id:crypto.randomUUID(),uploaded:new Set<string>()};
+   draft.current=pending;id=pending.id;
    for(const f of files){
-    const {error}=await db.storage.from('microdata-pdfs').upload(id+'/'+f.sha256+'.pdf',f.file,{contentType:'application/pdf'});
-    if(error)throw error;
+    if(!pending.uploaded.has(f.sha256)){
+     const {error}=await db.storage.from('microdata-pdfs').upload(id+'/'+f.sha256+'.pdf',f.file,{contentType:'application/pdf'});
+     if(error&&error.statusCode!=='409')throw error;
+     pending.uploaded.add(f.sha256);
+    }
+    const verified=await db.functions.invoke('verify-import',{body:{batch:id,sha256:f.sha256}});
+    if(verified.error)throw new Error('O servidor não conseguiu validar o PDF original: '+f.name);
    }
    await rpc('stage_import',{batch:id,files:files.map(({file:_,...f})=>f)});setBatch(id);
   }
@@ -268,23 +393,31 @@ function Importer({actor}:{actor:Profile}){
   setResult(await rpc('commit_import',{batch:id,request_id:key.id}));key.done();
  });}
  return <><Panel><label className="upload" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();read(e.dataTransfer.files);}}><FileUp size={32}/> Solte os PDFs do Microdata ou selecione arquivos<input type="file" multiple accept="application/pdf,.pdf" disabled={task.busy} onChange={e=>{if(e.target.files)read(e.target.files);e.target.value='';}}/></label>
- <Notice error={task.error}/>{progress&&<p role="status">{progress}</p>}{progress&&<button onClick={()=>controller.current?.abort()}>Cancelar leitura</button>}</Panel>
+ <Notice error={task.error||comparisonError||pendingError||reviewableError}/>{progress&&<p role="status">{progress}</p>}{progress&&<button onClick={()=>controller.current?.abort()}>Cancelar leitura</button>}</Panel>
+ {!!pendingImports?.some(p=>p.id!==batch)&&<Panel><h2>Lotes aguardando confirmação</h2>{pendingImports.filter(p=>p.id!==batch).map(p=><button key={p.id} onClick={()=>setRecovered(p.id)}>{dateTime(p.created_at)} · {p.files} arquivo(s)</button>)}</Panel>}
+ {recovered&&<RecoveredBatch key={recovered} batch={recovered} actor={actor} done={()=>setPendingVersion(n=>n+1)} close={()=>setRecovered(undefined)}/>}
+ {!!reviewable?.length&&<Panel><h2>Divergências pendentes</h2>{reviewable.map(p=><button key={p.id} onClick={()=>setReviewed(p.id)}>{dateTime(p.committed_at)} · {p.conflicts} divergência(s)</button>)}</Panel>}
+ {reviewed&&<ConflictReview key={reviewed} batch={reviewed} actor={actor} done={()=>setPendingVersion(n=>n+1)} close={()=>setReviewed(undefined)}/>}
  {files.length>0&&<Panel><h2>Prévia do lote</h2><p>{selected.length} fichas selecionadas · {meters(selected.reduce((sum,p)=>sum+(p.normalized.metragem_prevista??0),0))}</p>
  <label>Filtrar fichas<input value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/></label>
  <div className="table-scroll"><table><thead><tr><th>Incluir</th><th>Código</th><th>Descrição</th><th>Metros</th><th>Validação</th></tr></thead><tbody>
  {rows.slice(page*20,page*20+20).map(({p,fi,pi})=><tr key={fi+'-'+pi}><td><input type="checkbox" aria-label={'Incluir '+p.normalized.codigo_barras} checked={p.selected} disabled={!!batch||task.busy||p.issues.some(i=>i.severity==='error')} onChange={e=>{const checked=e.target.checked;setFiles(old=>old.map((f,i)=>i!==fi?f:{...f,pieces:f.pieces.map((row,j)=>j!==pi?row:{...row,selected:checked})}));}}/></td>
- <td>{p.normalized.codigo_barras}</td><td>{p.normalized.descricao_completa}</td><td>{meters(p.normalized.metragem_prevista)}</td><td>{p.issues.map(i=>i.message).join(' ')||'Válida'}</td></tr>)}
+ <td>{p.normalized.codigo_barras}</td><td>{p.normalized.descricao_completa}</td><td>{meters(p.normalized.metragem_prevista)}</td><td>{p.issues.map(i=>i.message).join(' ')||'Válida'} {existing.has(p.normalized.codigo_barras)&&<span className="tag">Já cadastrada</span>} <button disabled={task.busy||!!batch} onClick={()=>setEdit({fi,pi,row:p})}>Conferir ficha</button></td></tr>)}
  </tbody></table></div>
  <div className="pager"><button disabled={!page} onClick={()=>setPage(page-1)}>Anterior</button><button disabled={(page+1)*20>=rows.length} onClick={()=>setPage(page+1)}>Próxima</button></div>
  <button className="primary" disabled={task.busy||!!result||!selected.length||!navigator.onLine} onClick={commit}>{task.busy?'Processando…':'Confirmar importação'}</button>
- {result&&<p className="success">{result.novas} novas · {result.iguais} iguais · {result.conflitos} conflitos · {result.omitidas} omitidas · {meters(result.metros_novos)}</p>}</Panel>}</>;
+ {result&&<p className="success">{result.novas} novas · {result.iguais} iguais · {result.conflitos} conflitos · {result.omitidas} omitidas · {meters(result.metros_novos)}</p>}</Panel>}
+ {edit&&<Panel><h2>Conferir ficha de origem</h2><form className="form-grid" onSubmit={e=>{e.preventDefault();editRow(e.currentTarget);}}>{(Object.entries(editableFields) as [EditableField,string][]).map(([key,label])=>{
+  const current=existing.get(edit.row.normalized.codigo_barras)?.[key];const value=edit.row.normalized[key];
+  return <label key={key}>{label}<input name={key} defaultValue={typeof value==='number'?String(value).replace('.',','):value??''}/>{current!==undefined&&current!==value&&<small>Cadastrado · {String(current??'—')}</small>}</label>;
+ })}<div className="actions"><button type="button" onClick={()=>setEdit(undefined)}>Voltar</button><button className="primary">Atualizar prévia</button></div></form></Panel>}</>;
 }
 const fields:Record<string,{table:string;order?:string;columns:Record<string,string>}>={
- historico:{table:'inspections',columns:{status:'Estado',started_at:'Início',finished_at:'Fim',expected_meters:'Previsto',actual_meters:'Realizado',is_second_quality:'Segunda qualidade'}},
+ historico:{table:'inspections',columns:{barcode:'Código',status:'Estado',started_at:'Início',finished_at:'Fim',machine:'Revisadeira',reviewer:'Revisor final',expected_meters:'Previsto',actual_meters:'Realizado',is_second_quality:'Segunda qualidade',work_seconds:'Tempo líquido',pause_seconds:'Pausa'}},
  pecas:{table:'fabric_pieces',columns:{codigo_barras:'Código',descricao_completa:'Descrição',tear:'Tear',cliente:'Cliente',pedido:'Pedido',metragem_prevista:'Previsto'}},
  pcp:{table:'pcp_requests',columns:{barcode:'Código',status:'Estado',occurrences:'Ocorrências',created_at:'Recebida'}},
  usuarios:{table:'profiles',columns:{login:'Login',full_name:'Nome',role:'Perfil',active:'Ativo',must_change_password:'Troca de senha'}},
- revisadeiras:{table:'machines',columns:{code:'Código',name:'Nome',location:'Local',active:'Ativa'}},
+ revisadeiras:{table:'machines',columns:{code:'Código',name:'Nome',description:'Descrição',location:'Local',active:'Ativa'}},
  motivos:{table:'pause_reasons',columns:{code:'Código',name:'Motivo',requires_details:'Detalhes obrigatórios',active:'Ativo'}},
  auditoria:{table:'audit_logs',columns:{created_at:'Data',action:'Ação',entity_type:'Objeto',entity_id:'ID',reason:'Justificativa'}},
  configuracoes:{table:'app_settings',order:'key',columns:{key:'Configuração',value:'Valor'}},
@@ -292,24 +425,78 @@ const fields:Record<string,{table:string;order?:string;columns:Record<string,str
 function Records({route,actor}:{route:string;actor:Profile}){
  const f=fields[route];const kind=({pecas:'piece',pcp:'pcp',revisadeiras:'machine',motivos:'reason'} as Record<string,string>)[route];
  const [menu,setMenu]=useState<{id:string;label:string}>();const [explanation,setExplanation]=useState('');
+ const [setting,setSetting]=useState<{key:string;value:number}>();
+ const [userEdit,setUserEdit]=useState<Record<string,unknown>>();
  const [page,setPage]=useState(0);const [version,setVersion]=useState(0);const task=useTask();
- const {data,error}=useRead(()=>list<Record<string,unknown>>(f.table,Object.keys(f.columns).join(',')+(f.order?'':',id'),page,f.order),[route,page,version]);
+ const [correction,setCorrection]=useState<Record<string,unknown>>();
+ const [reference,setReference]=useState<Record<string,unknown>>();
+ const today=isoDay();
+ const initial=new Date(today+'T00:00:00Z');initial.setUTCDate(initial.getUTCDate()-29);
+ const [history,setHistory]=useState({first_day:initial.toISOString().slice(0,10),last_day:today,search:'',filters:{}});
+ const [cursors,setCursors]=useState<{after_date:unknown;after_id:unknown}[]>([]);
+ const {data,error}=useRead<Record<string,unknown>[]>(async()=>{
+  if(route==='historico'){
+   const records=await rpc<Record<string,unknown>[]>('get_history',{...history,...cursors[page-1]});
+   return records.map(record=>({...record,barcode:(record.piece_snapshot as {codigo_barras?:string}).codigo_barras}));
+  }
+  return list<Record<string,unknown>>(f.table,Object.keys(f.columns).join(',')+(f.order?'':',id')+(route==='pecas'?',updated_at,descricao_artigo,descricao_cor,production_orders(numero_op),import_items(import_files(storage_path))':''),page,f.order);
+ },[route,page,version,history,cursors]);
  function render(key:string,value:unknown){
   if(value==null)return '—';if(typeof value==='boolean')return value?'Sim':'Não';
   if(key.endsWith('_at')&&typeof value==='string')return dateTime(value);
   if(key.includes('meters')||key==='metragem_prevista')return meters(Number(value));
+  if(key.endsWith('_seconds')){const seconds=Number(value);return [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(unit=>String(unit).padStart(2,'0')).join(':');}
+  if(key==='key')return settingNames[String(value)]??String(value);
   return states[String(value)]??String(value);
  }
- return <><Panel><Notice error={error||task.error}/>{!data&&!error&&<p>Carregando…</p>}
+ return <>{route==='historico'&&<form className="toolbar" onSubmit={e=>{
+  e.preventDefault();const values=new FormData(e.currentTarget);
+  const filters:Record<string,unknown>={status:values.get('status'),quality:values.get('quality')};
+  for(const key of ['tear','artigo','cor','cliente','pedido','item','numero_peca','ligamento_tear','situacao_microdata'])filters[key]=String(values.get(key)??'').split(',').map(v=>v.trim()).filter(Boolean);
+  setHistory({first_day:String(values.get('start')),last_day:String(values.get('end')),search:String(values.get('search')).trim(),filters});setCursors([]);setPage(0);
+ }}><label>De<input type="date" name="start" required defaultValue={history.first_day}/></label><label>Até<input type="date" name="end" required defaultValue={history.last_day}/></label>
+ <label>Buscar<input name="search" maxLength={120} placeholder="Código, artigo, cliente ou pedido"/></label>
+ <label>Estado<select name="status"><option value="">Todos</option>{Object.entries(states).filter(([value])=>value!=='waiting').map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+ <label>Qualidade<select name="quality"><option value="">Todas</option><option value="false">Primeira</option><option value="true">Segunda</option></select></label>
+ <details><summary>Filtros da ficha</summary><div className="form-grid">{Object.entries({tear:'Tear',artigo:'Artigo',cor:'Cor',cliente:'Cliente',pedido:'Pedido',item:'Item',numero_peca:'Nº peça',ligamento_tear:'Ligamento',situacao_microdata:'SIT.'}).map(([key,label])=><label key={key}>{label}<input name={key} placeholder="Separe valores por vírgula"/></label>)}</div></details>
+ <button className="primary">Aplicar filtros</button></form>}
+ <Panel><Notice error={error||task.error}/>{!data&&!error&&<p>Carregando…</p>}
  {data?.length===0&&<p>Nenhum registro.</p>}{!!data?.length&&<div className="table-scroll"><table><thead><tr>{Object.values(f.columns).map(label=><th key={label}>{label}</th>)}{kind&&<th>Ações</th>}</tr></thead>
- <tbody>{data.map(row=><tr key={String(row.id??row.key)}>{Object.keys(f.columns).map(key=><td key={key}>{render(key,row[key])}</td>)}{kind&&<td><button disabled={row.active===false||kind==='pcp'&&row.status!=='pending'||kind==='reason'&&row.code==='OTHER'} onClick={()=>{setExplanation('');setMenu({id:String(row.id),label:String(row.codigo_barras??row.barcode??row.name)});}}>{kind==='pcp'?'Cancelar solicitação':'Arquivar'}</button></td>}</tr>)}</tbody></table></div>}
- <div className="pager"><button disabled={!page} onClick={()=>setPage(page-1)}>Anterior</button><button disabled={data?.length!==25} onClick={()=>setPage(page+1)}>Próxima</button></div></Panel>
+ <tbody>{data.map(row=><tr key={String(row.id??row.key)}>{Object.keys(f.columns).map(key=><td key={key}>{render(key,row[key])}</td>)}{kind&&<td><button disabled={row.active===false||kind==='pcp'&&row.status!=='pending'||kind==='reason'&&row.code==='OTHER'} onClick={()=>{setExplanation('');setMenu({id:String(row.id),label:String(row.codigo_barras??row.barcode??row.name)});}}>{kind==='pcp'?'Cancelar solicitação':'Arquivar'}</button></td>}{route==='usuarios'&&<td><button onClick={()=>setUserEdit(row)}>Gerenciar</button></td>}{actor.role==='admin'&&(route==='pecas'||route==='historico')&&<td><button onClick={()=>setCorrection(row)}>Revisar registro</button></td>}{actor.role==='admin'&&['machine','reason'].includes(kind)&&<td><button onClick={()=>setReference(row)}>Editar</button></td>}</tr>)}</tbody></table></div>}
+ <div className="pager"><button disabled={!page} onClick={()=>setPage(page-1)}>Anterior</button><button disabled={data?.length!==25} onClick={()=>{
+  if(route==='historico'&&data?.length){const last=data[data.length-1];setCursors(current=>[...current.slice(0,page),{after_date:last.history_date,after_id:last.id}]);}
+  setPage(page+1);
+ }}>Próxima</button></div></Panel>
  {menu&&<Panel><h2>{kind==='pcp'?'Cancelar solicitação':'Arquivar registro'} · {menu.label}</h2>
  <form className="stack" onSubmit={e=>{e.preventDefault();void task.run(async()=>{
   const args={kind,target:menu.id,reason:explanation.trim()};const key=requestKey(actor.id,'archive',args);
   await rpc('archive_record',{...args,request_id:key.id});key.done();setMenu(undefined);setVersion(v=>v+1);
  });}}><label>Justificativa<input required value={explanation} onChange={e=>setExplanation(e.target.value)}/></label>
  <div className="actions"><button type="button" onClick={()=>setMenu(undefined)}>Voltar</button><button className="primary" disabled={task.busy||!explanation.trim()}>Confirmar</button></div></form></Panel>}
+ {correction&&<Correction row={correction} piece={route==='pecas'} actor={actor} done={()=>{setCorrection(undefined);setVersion(v=>v+1);}} close={()=>setCorrection(undefined)}/>}
+ {reference&&<Panel><h2>Editar {String(reference.code)}</h2><form key={String(reference.id)} className="form-grid" onSubmit={e=>{e.preventDefault();const fields=new FormData(e.currentTarget);void task.run(async()=>{
+  const args={kind,target:reference.id,patch:{name:fields.get('name'),active:fields.get('active')==='on',location:fields.get('location'),description:fields.get('description'),requires_details:fields.get('details')==='on'},reason:String(fields.get('reason'))};
+  const key=requestKey(actor.id,'edit_reference',args);await rpc('edit_reference',{...args,request_id:key.id});key.done();setReference(undefined);setVersion(v=>v+1);
+ });}}><label>Nome<input name="name" required defaultValue={String(reference.name)}/></label><label><input type="checkbox" name="active" defaultChecked={Boolean(reference.active)}/> Ativo</label>
+ {kind==='machine'?<><label>Local<input name="location" defaultValue={String(reference.location??'')}/></label><label>Descrição<input name="description" defaultValue={String(reference.description??'')}/></label></>:<label><input type="checkbox" name="details" defaultChecked={Boolean(reference.requires_details)}/> Exigir detalhes</label>}
+ <label>Justificativa<input name="reason" required/></label><button type="button" onClick={()=>setReference(undefined)}>Voltar</button><button className="primary" disabled={task.busy}>Salvar</button></form></Panel>}
+ {route==='configuracoes'&&<Panel><h2>Editar configuração</h2><form className="form-grid" key={setting?.key} onSubmit={e=>{e.preventDefault();const values=new FormData(e.currentTarget);if(!setting)return;void task.run(async()=>{
+  await rpc('update_setting',{setting:setting.key,amount:Number(values.get('amount')),reason:String(values.get('reason'))});setSetting(undefined);setVersion(v=>v+1);
+ });}}><label>Configuração<select value={setting?.key??''} onChange={e=>{const found=data?.find(row=>row.key===e.target.value);setSetting(found?{key:String(found.key),value:Number(found.value)}:undefined);}}><option value="">Selecione</option>{data?.map(row=><option key={String(row.key)} value={String(row.key)}>{settingNames[String(row.key)]}</option>)}</select></label>
+ {setting&&<><label>Novo valor<input name="amount" type="number" min={1} required defaultValue={setting.value}/></label><label>Justificativa<input name="reason" required/></label><button className="primary" disabled={task.busy}>Salvar</button></>}</form></Panel>}
+ {userEdit&&<Panel><h2>Gerenciar {String(userEdit.login)}</h2><form key={String(userEdit.id)} className="form-grid" onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget);void task.run(async()=>{
+  const password=String(data.get('password')??'');
+  const body={action:password?'reset':'edit',target:userEdit.id,full_name:data.get('full_name'),role:data.get('role'),active:data.get('active')==='on',reason:data.get('reason'),password:password||undefined};
+  const {error}=await db.functions.invoke('users',{body});
+  if(error){if('context' in error&&error.context instanceof Response){const detail=await error.context.json();throw new Error(detail.error??error.message);}throw error;}
+  setUserEdit(undefined);setVersion(v=>v+1);
+ });}}>
+ <label>Nome<input name="full_name" required defaultValue={String(userEdit.full_name)}/></label>
+ <label>Perfil<select name="role" defaultValue={String(userEdit.role)}><option value="revisor">Revisor</option><option value="admin">Administrador</option></select></label>
+ <label><input type="checkbox" name="active" defaultChecked={Boolean(userEdit.active)}/> Ativo</label>
+ {userEdit.id!==actor.id&&<label>Nova senha temporária para redefinir<input type="password" name="password" minLength={12} autoComplete="new-password"/></label>}
+ <label>Justificativa<input name="reason" required/></label>
+ <button type="button" onClick={()=>setUserEdit(undefined)}>Voltar</button><button className="primary" disabled={task.busy}>Salvar</button></form></Panel>}
  {actor.role==='admin'&&['revisadeiras','motivos','usuarios'].includes(route)&&<Panel><h2>Novo cadastro</h2><form className="form-grid" onSubmit={e=>{e.preventDefault();const form=e.currentTarget;const data=Object.fromEntries(new FormData(form));void task.run(async()=>{
   if(route==='usuarios'){const {error}=await db.functions.invoke('users',{body:{...data,action:'create'}});if(error)throw error;}
   else await rpc('create_reference',{kind:f.table,code:String(data.code),name:String(data.name),extra:String(data.extra??''),details:data.details==='on'});
@@ -319,5 +506,121 @@ function Records({route,actor}:{route:string;actor:Profile}){
  <label>Nome<input required name={route==='usuarios'?'full_name':'name'}/></label>
  {route==='usuarios'?<><label>Senha inicial<input type="password" autoComplete="new-password" name="password" required minLength={12}/></label><label>Perfil<select name="role"><option value="revisor">Revisor</option><option value="admin">Admin</option></select></label></>:route==='motivos'?<label><input type="checkbox" name="details"/> Exigir detalhes</label>:<label>Local<input name="extra"/></label>}
  <button className="primary" disabled={task.busy}>Cadastrar</button></form></Panel>}</>;
+}
+function RecoveredBatch({batch,actor,done,close}:{batch:string;actor:Profile;done:()=>void;close:()=>void}){
+ const task=useTask();const [summary,setSummary]=useState<Record<string,number>>();const [reason,setReason]=useState('');const [page,setPage]=useState(0);
+ const {data,error}=useRead(async()=>{
+  const {data,error}=await db.from('import_items').select('selected,normalized_data,import_files!inner(import_id)').eq('import_files.import_id',batch).order('page_no').order('block_no').limit(1000);
+  if(error)throw error;
+  return data as unknown as {selected:boolean;normalized_data:ImportRow['normalized']}[];
+ },[batch]);
+ return <Panel><h2>Lote recuperado</h2><Notice error={error||task.error}/>{data&&<>
+ <p>{data.filter(row=>row.selected).length} fichas selecionadas</p>
+ <div className="table-scroll"><table><thead><tr><th>Código</th><th>Descrição</th><th>Previsto</th><th>Seleção</th></tr></thead><tbody>{data.slice(page*20,page*20+20).map((row,i)=><tr key={i}><td>{row.normalized_data.codigo_barras}</td><td>{row.normalized_data.descricao_completa}</td><td>{meters(row.normalized_data.metragem_prevista)}</td><td>{row.selected?'Incluir':'Omitir'}</td></tr>)}</tbody></table></div>
+ <div className="pager"><button disabled={!page} onClick={()=>setPage(n=>n-1)}>Anterior</button><button disabled={(page+1)*20>=data.length} onClick={()=>setPage(n=>n+1)}>Próxima</button></div></>}
+ {summary?<p className="success">{summary.novas} novas · {summary.iguais} iguais · {summary.conflitos} conflitos · {summary.omitidas} omitidas</p>:<>
+ <button className="primary" disabled={!data?.some(row=>row.selected)||task.busy} onClick={()=>void task.run(async()=>{const key=requestKey(actor.id,'import',batch);setSummary(await rpc('commit_import',{batch,request_id:key.id}));key.done();done();})}>Confirmar lote recuperado</button>
+ <label>Justificativa para cancelar<input value={reason} onChange={e=>setReason(e.target.value)}/></label>
+ <button disabled={!reason.trim()||task.busy} onClick={()=>void task.run(async()=>{const args={batch,reason:reason.trim()};const key=requestKey(actor.id,'cancel_import',args);await rpc('cancel_staged_import',{...args,request_id:key.id});key.done();done();close();})}>Cancelar lote</button></>}
+ <button onClick={close}>Fechar</button></Panel>;
+}
+function ConflictReview({batch,actor,done,close}:{batch:string;actor:Profile;done:()=>void;close:()=>void}){
+ const task=useTask();const [version,setVersion]=useState(0);const [selected,setSelected]=useState('');const [reason,setReason]=useState('');
+ const {data,error}=useRead(()=>rpc<{id:string;candidate:ImportRow['normalized'];current_piece:Record<string,unknown>;expected_version:string}[]>('import_conflicts',{batch}),[batch,version]);
+ const row=data?.find(item=>item.id===selected);
+ const changes=row?(Object.keys(editableFields) as EditableField[]).filter(key=>row.candidate[key]!==row.current_piece[key]):[];
+ return <Panel><h2>Conferir divergências</h2><Notice error={error||task.error}/><label>Ficha<select value={selected} onChange={e=>{setSelected(e.target.value);setReason('');}}><option value="">Selecione</option>{data?.map(item=><option key={item.id} value={item.id}>{item.candidate.codigo_barras} · pág. {item.candidate.pagina_origem}</option>)}</select></label>
+ {row&&<><div className="table-scroll"><table><thead><tr><th>Campo</th><th>Cadastro</th><th>Ficha importada</th></tr></thead><tbody>{changes.map(key=><tr key={key}><th>{editableFields[key]}</th><td>{String(row.current_piece[key]??'—')}</td><td>{String(row.candidate[key]??'—')}</td></tr>)}</tbody></table></div>
+ {!changes.length&&<p>Revise a origem e o estado do cadastro antes de aprovar.</p>}
+ <label>Justificativa<input value={reason} onChange={e=>setReason(e.target.value)}/></label><button className="primary" disabled={task.busy||!reason.trim()||!!row.current_piece.deleted_at} onClick={()=>void task.run(async()=>{
+  const args={target:row.id,expected_version:row.expected_version,reason:reason.trim()};const key=requestKey(actor.id,'resolve_conflict',args);
+  await rpc('resolve_import_conflict',{...args,request_id:key.id});key.done();setSelected('');setVersion(n=>n+1);done();
+ })}>Aplicar ficha importada</button></>}
+ <button onClick={close}>Fechar</button></Panel>;
+}
+function Correction({row,piece,actor,done,close}:{row:Record<string,unknown>;piece:boolean;actor:Profile;done:()=>void;close:()=>void}){
+ const task=useTask();
+ const [preview,setPreview]=useState<Record<string,unknown>>();
+ const [reason,setReason]=useState('');
+ const order=(row.production_orders as {numero_op?:string}|null)?.numero_op??'';
+ const path=(row.import_items as {import_files?:{storage_path?:string}}|null)?.import_files?.storage_path;
+ const status=String(row.status??'');
+ const available=piece||status==='completed';
+ const [showLink,setShowLink]=useState('');const [timing,setTiming]=useState(false);
+ const labels:Record<string,string>={descricao_artigo:'Descrição do artigo',descricao_cor:'Complemento de cor',cliente:'Cliente',pedido:'Pedido',numero_op:'Número oficial da OP',metragem_prevista:'Metragem prevista',actual_meters:'Metragem realizada',quality:'Segunda qualidade',quality_reason:'Motivo da segunda qualidade',observations:'Observações'};
+ function submit(operation:string){void task.run(async()=>{
+  if(!reason.trim())throw new Error('Informe a justificativa.');
+  if(operation==='correct_piece'){
+   const args={target:row.id,patch:preview,expected_version:row.updated_at,reason:reason.trim()};
+   const key=requestKey(actor.id,operation,args);await rpc(operation,{...args,request_id:key.id});key.done();
+  }else{
+   const data={...(preview??{}),reason:reason.trim(),expected_version:row.updated_at};
+   const args={operation,target:row.id,data};const key=requestKey(actor.id,operation,args);
+   await rpc('inspection_action',{...args,request_id:key.id});key.done();
+  }
+  done();
+ });}
+ const before:Record<string,unknown>={...row,numero_op:order,quality:row.is_second_quality,quality_reason:row.second_quality_reason};
+ return <Panel><h2>{piece?'Corrigir cadastro da peça':'Gerenciar revisão'} {piece&&String(row.codigo_barras)}</h2><Notice error={task.error}/>
+ {path&&<div className="actions"><button onClick={()=>void task.run(async()=>{const {data,error}=await db.storage.from('microdata-pdfs').createSignedUrl(path,60);if(error)throw error;setShowLink(data.signedUrl);})}>Gerar acesso ao PDF original</button>{showLink&&<a href={showLink} target="_blank" rel="noreferrer">Abrir PDF por 60 segundos</a>}</div>}
+ {available&&<form className="form-grid" onSubmit={e=>{e.preventDefault();const values=Object.fromEntries(new FormData(e.currentTarget));const key=piece?'metragem_prevista':'actual_meters';const number=decimal(String(values[key]));void task.run(async()=>{
+  if(number===null||!piece&&number===0)throw new Error('Informe metragem válida.');
+  setPreview({...values,[key]:number,...(!piece?{quality:values.quality==='yes'}:{})});
+ });}}>
+ {(piece?['descricao_artigo','descricao_cor','cliente','pedido','numero_op','metragem_prevista']:['actual_meters','quality','quality_reason','observations']).map(field=><label key={field}>{labels[field]}{field==='quality'?<select name={field} defaultValue={before.quality?'yes':'no'}><option value="no">Não</option><option value="yes">Sim</option></select>:<input name={field} defaultValue={typeof before[field]==='number'?String(before[field]).replace('.',','):String(before[field]??'')} required={field==='descricao_artigo'||field.includes('metragem')||field==='actual_meters'}/>}</label>)}
+ <button disabled={task.busy}>Conferir alterações</button></form>}
+ {preview&&<dl className="facts">{Object.entries(preview).filter(([field,value])=>value!==before[field]).map(([field,value])=>describe(labels[field],String(before[field]??'—')+' → '+String(value)))}</dl>}
+ <label>Justificativa<input value={reason} required onChange={e=>setReason(e.target.value)}/></label>
+ <div className="actions"><button onClick={close}>Voltar</button>{preview&&<button className="primary" disabled={task.busy||!reason.trim()} onClick={()=>submit(piece?'correct_piece':'correct')}>Confirmar correção</button>}
+ {!piece&&<button disabled={task.busy||!reason.trim()} onClick={()=>{if(window.confirm('Confirma a exclusão lógica deste apontamento?'))submit('delete');}}>Excluir apontamento</button>}
+ {!piece&&available&&<button onClick={()=>setTiming(open=>!open)}>{timing?'Ocultar horários':'Corrigir horários e recursos'}</button>}</div>
+ {timing&&<TimingEditor row={row} actor={actor} done={done}/>}</Panel>;
+}
+
+interface Span {kind:'work'|'pause';started_at:string;ended_at:string;reviewer_id:string;machine_id:string;reason_id:string|null;details:string|null}
+const localTimeFormat=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+function inputTime(value:string){return localTimeFormat.format(new Date(value)).replace(' ','T');}
+function canonicalTime(value:string){
+ const key=value.length===16?value+':00':value;
+ const naive=Date.parse(key+'Z');
+ let instant=naive;
+ for(let n=0;n<3&&Number.isFinite(instant);n++){
+  const offset=Date.parse(inputTime(new Date(instant).toISOString())+'Z')-instant;
+  instant=naive-offset;
+ }
+ if(!Number.isFinite(instant)||inputTime(new Date(instant).toISOString())!==key)throw new Error('Horário inválido para America/Sao_Paulo.');
+ return new Date(instant).toISOString();
+}
+function TimingEditor({row,actor,done}:{row:Record<string,unknown>;actor:Profile;done:()=>void}){
+ const task=useTask();
+ const {data,error}=useRead(()=>rpc<Span[]>('inspection_timeline',{target:row.id}),[row.id]);
+ const {data:refs,error:refsError}=useRead(()=>Promise.all([
+  list<Profile>('profiles','id,full_name'),list<Machine>('machines','id,name'),list<PauseReason>('pause_reasons','id,name'),
+ ]),[]);
+ const [spans,setSpans]=useState<Span[]>();const [preview,setPreview]=useState<Span[]>();const [reason,setReason]=useState('');
+ const items=spans??data?.map(span=>({...span,started_at:inputTime(span.started_at),ended_at:inputTime(span.ended_at)}))??[];
+ function patch(index:number,value:Partial<Span>){setPreview(undefined);setSpans(items.map((span,i)=>i===index?{...span,...value}:span));}
+ function options(values:{id:string;label:string}[],selected:string){return [...(selected&&!values.some(item=>item.id===selected)?[{id:selected,label:'Referência atual'}]:[]),...values].map(item=><option value={item.id} key={item.id}>{item.label}</option>);}
+ return <section className="stack"><h2>Intervalos em horário de São Paulo</h2><Notice error={task.error||error||refsError}/>
+ {items.map((span,index)=><fieldset key={index} className="form-grid"><legend>Intervalo {index+1}</legend>
+ <label>Tipo<select value={span.kind} onChange={e=>patch(index,{kind:e.target.value==='pause'?'pause':'work'})}><option value="work">Trabalho</option><option value="pause">Pausa</option></select></label>
+ <label>Início<input type="datetime-local" step="1" value={span.started_at} onChange={e=>patch(index,{started_at:e.target.value})}/></label>
+ <label>Fim<input type="datetime-local" step="1" value={span.ended_at} onChange={e=>patch(index,{ended_at:e.target.value})}/></label>
+ <label>Revisor<select value={span.reviewer_id} onChange={e=>patch(index,{reviewer_id:e.target.value})}>{options((refs?.[0]??[]).map(p=>({id:p.id,label:p.full_name})),span.reviewer_id)}</select></label>
+ <label>Revisadeira<select value={span.machine_id} onChange={e=>patch(index,{machine_id:e.target.value})}>{options((refs?.[1]??[]).map(m=>({id:m.id,label:m.name})),span.machine_id)}</select></label>
+ {span.kind==='pause'&&<><label>Motivo<select value={span.reason_id??''} onChange={e=>patch(index,{reason_id:e.target.value||null})}><option value="">Selecione</option>{options((refs?.[2]??[]).map(r=>({id:r.id,label:r.name})),span.reason_id??'')}</select></label><label>Detalhes<input value={span.details??''} onChange={e=>patch(index,{details:e.target.value})}/></label></>}
+ <button onClick={()=>{setSpans(items.filter((_,i)=>i!==index));setPreview(undefined);}}>Remover intervalo</button></fieldset>)}
+ <div className="actions"><button disabled={!items.length} onClick={()=>{const last=items[items.length-1];setSpans([...items,{...last,started_at:last.ended_at,ended_at:'',kind:'work',reason_id:null,details:null}]);setPreview(undefined);}}>Adicionar intervalo</button>
+ <button disabled={!items.length||task.busy} onClick={()=>void task.run(async()=>{setPreview(items.map((span,i)=>{
+  const original=data?.[i];
+  return {...span,started_at:original&&inputTime(original.started_at)===span.started_at?original.started_at:canonicalTime(span.started_at),
+   ended_at:original&&inputTime(original.ended_at)===span.ended_at?original.ended_at:canonicalTime(span.ended_at)};
+ }));})}>Conferir horários</button></div>
+ {preview&&<><div className="table-scroll"><table><thead><tr><th>Intervalo</th><th>Antes</th><th>Depois</th></tr></thead><tbody>{preview.map((span,i)=><tr key={i}><td>{span.kind==='work'?'Trabalho':'Pausa'}</td><td>{data?.[i]?dateTime(data[i].started_at)+' a '+dateTime(data[i].ended_at):'—'}</td><td>{dateTime(span.started_at)+' a '+dateTime(span.ended_at)}</td></tr>)}</tbody></table></div>
+ <label>Justificativa da correção de horários<input value={reason} onChange={e=>setReason(e.target.value)}/></label>
+ <button className="primary" disabled={task.busy||!reason.trim()} onClick={()=>void task.run(async()=>{
+  const args={target:row.id,expected_version:row.updated_at,reason:reason.trim(),timeline:preview};
+  const key=requestKey(actor.id,'correct_timing',args);await rpc('correct_inspection_timing',{...args,request_id:key.id});key.done();done();
+ })}>Confirmar horários</button></>}</section>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);
