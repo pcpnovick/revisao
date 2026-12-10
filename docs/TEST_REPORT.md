@@ -8,6 +8,10 @@
 | Operação | Início com zero previsto, repetição idempotente, reaproveitamento indevido de UUID rejeitado, pausa com detalhe obrigatório, retomada, conclusão com classificação e agregação verificadas. A segunda tentativa de início foi sequencial. |
 | Build | TypeScript estrito e build com base /revisao/ verificados. Aviso de tamanho para o Excel e o worker PDF, carregados sob demanda. |
 
+Playwright no Edge passou no smoke test de login, logotipo e recarga de rota nas larguras 360, 768, 1024, 1440 e 1920 px. A sessão era sintética.
+
+Em 12 leituras locais dos quatro PDFs no Node 24, a primeira levou 538 ms. Nas 11 leituras seguintes, P50 foi 171 ms, e P95 e P99 foram 186 ms pelo método de posto mais próximo. A medição inclui leitura dos arquivos e parsing. A amostra é pequena e não inclui upload, Supabase ou navegador.
+
 O ambiente de teste do banco simula Auth, Storage e Realtime. A duração do teste no host mede execução local da suíte, sem representar latência P95 em homologação. PDFs, JSON de referência e especificação ficam ignorados pelo Git.
 
 ## Itens ainda necessários antes do aceite
