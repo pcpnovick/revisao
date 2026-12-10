@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env*
+!.env.example
+tests/fixtures/microdata/
+references/
+ECOSIMPLE_REVISAO_V1_SPEC.md
+playwright-report/
+test-results/
