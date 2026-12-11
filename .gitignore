@@ -3,6 +3,8 @@ dist/
 .env*
 !.env.example
 tests/fixtures/microdata/
+*.pdf
+expected-results.json
 references/
 ECOSIMPLE_REVISAO_V1_SPEC.md
 playwright-report/

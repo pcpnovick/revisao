@@ -7,3 +7,7 @@ Antes de iniciar ou retomar, confirme a disponibilidade física da revisadeira. 
 Use Gestão visual para ver os estados e seus totais, ou Apontamentos em aberto para encontrar peças em revisão ou espera. Selecione um código para abrir o Terminal. Os indicadores são calculados por data de conclusão, enquanto Paradas mostra a espera das peças no intervalo escolhido.
 
 Para importar, selecione PDFs do Microdata, confira a prévia, desmarque fichas que deseja omitir e confirme o lote. A aplicação exibe os totais de registros novos, iguais, conflitantes e omitidos. Conflitos preservam o cadastro existente e exigem tratamento administrativo.
+
+Em Divergências pendentes, abra o lote, compare o cadastro com a ficha e registre a justificativa antes de aplicar a nova origem. A seção Lotes aguardando confirmação permite retomar um lote que já chegou ao estágio de revisão. A solicitação PCP encerrada aparece no terminal de quem a enviou.
+
+Em Relatórios, escolha Indicadores ou Inventário e rastreabilidade. A consulta de rastreabilidade aceita o código completo e inclui ficha, origem, fios e histórico. O Excel preserva códigos como texto e metragens como números. Para gerar PDF, use Imprimir e selecione Salvar como PDF no navegador.

@@ -1,16 +1,23 @@
-import {lazy,Suspense,useEffect,useRef,useState} from 'react';
+import {createContext,lazy,Suspense,useContext,useEffect,useRef,useState} from 'react';
 import type {FormEvent,ReactNode} from 'react';
 import {Barcode, LayoutGrid, ChartNoAxesCombined, ClipboardList, FileUp, LogOut, Settings, History, Users} from 'lucide-react';
 import type {Session} from '@supabase/supabase-js';
 import {account,clearDrafts,configured,dateTime,db,explain,meters,requestKey,rpc,states} from './api';
-import type {Machine,PauseReason,Profile,Scan} from './api';
+import type {Machine,PauseReason,Profile} from './api';
+import type {Scan} from './schemas';
 import {decimal,limits} from './microdata';
 import './style.css';
 import {createRoot} from 'react-dom/client';
+import {QueryClient,QueryClientProvider,useQuery} from '@tanstack/react-query';
+import {HashRouter,useLocation,useNavigate} from 'react-router-dom';
+import {saveWorkbook} from './spreadsheet';
 
 const logo=import.meta.env.BASE_URL+'logo-ecosimple.webp';
+const cache=new QueryClient({defaultOptions:{queries:{staleTime:15_000,gcTime:60_000,retry:false,networkMode:'always'}}});
+const QueryActor=createContext('public');
 const ProductionChart=lazy(()=>import('./Charts').then(module=>({default:module.ProductionChart})));
 const PauseChart=lazy(()=>import('./Charts').then(module=>({default:module.PauseChart})));
+const OperationalReports=lazy(()=>import('./OperationalReports'));
 const settingNames:Record<string,string>={concluded_days:'Dias de concluídas no quadro',variance_percent:'Alerta de divergência (%)',long_running_hours:'Alerta de revisão em execução (horas)',long_paused_hours:'Alerta de peça pausada (horas)'};
 async function appSettings(){
  const result=await list<{key:string;value:number}>('app_settings','key,value',0,'key');
@@ -38,25 +45,30 @@ function useTask(){
 }
 function Notice({error}:{error:string}){return error?<p role="alert" className="alert">{error}</p>:null}
 function Panel({children}:{children:ReactNode}){return <section className="panel padded stack">{children}</section>}
-function useRead<T>(load:()=>Promise<T>,deps:unknown[]){
- const [data,setData]=useState<T>();const [error,setError]=useState('');
- useEffect(()=>{
-  let active=true;setError('');
-  void load().then(value=>{if(active)setData(value);},e=>{if(active)setError(explain(e));});
-  return()=>{active=false;};
- },deps);
- return {data,error};
+function useRead<T>(name:string,load:()=>Promise<T>,deps:unknown[]){
+ const scope=useContext(QueryActor);
+ const {data,error}=useQuery({queryKey:[scope,name,...deps],queryFn:load});
+ return {data,error:error?explain(error):''};
 }
-function useLiveRevision(enabled:boolean){
- const [live,setLive]=useState(0);
+function useLiveRevision(actor:string|undefined){
  useEffect(()=>{
-  if(!enabled)return;
-  let timer:ReturnType<typeof setTimeout>;
-  const invalidate=()=>{clearTimeout(timer);timer=setTimeout(()=>setLive(n=>n+1),250);};
-  const channel=db.channel('revisao:board',{config:{private:true}}).on('broadcast',{event:'changed'},invalidate).subscribe(status=>{if(status==='SUBSCRIBED')invalidate();});
-  return()=>{clearTimeout(timer);void db.removeChannel(channel);};
- },[enabled]);
- return live;
+  if(!actor)return;
+  let boardTimer:ReturnType<typeof setTimeout>,pcpTimer:ReturnType<typeof setTimeout>;
+  const boardChanged=()=>{clearTimeout(boardTimer);boardTimer=setTimeout(()=>{
+   void cache.invalidateQueries({queryKey:[actor,'board-page']});
+   void cache.invalidateQueries({queryKey:[actor,'dashboard']});
+   void cache.invalidateQueries({queryKey:[actor,'machines']});
+  },250);};
+  const pcpChanged=()=>{clearTimeout(pcpTimer);pcpTimer=setTimeout(()=>{
+   void cache.invalidateQueries({queryKey:[actor,'pcp-inbox']});
+   void cache.invalidateQueries({queryKey:['public','pending-pcp',actor]});
+  },250);};
+  const channel=db.channel('revisao:board',{config:{private:true}})
+   .on('broadcast',{event:'inventory_changed'},boardChanged)
+   .on('broadcast',{event:'pcp_changed'},pcpChanged)
+   .subscribe(status=>{if(status==='SUBSCRIBED'){boardChanged();pcpChanged();}});
+  return()=>{clearTimeout(boardTimer);clearTimeout(pcpTimer);void db.removeChannel(channel);};
+ },[actor]);
 }
 async function list<T>(table:string,columns='*',page=0,order='id'){
  const {data,error}=await db.from(table).select(columns).order(order,{ascending:false}).range(page*25,page*25+24);
@@ -71,32 +83,35 @@ async function references<T>(table:string,columns:string){
 }
 function App(){
  const [session,setSession]=useState<Session|null>();
- const [hash,setHash]=useState(location.hash);
+ const location=useLocation();const navigate=useNavigate();
  const [online,setOnline]=useState(navigator.onLine);
  const [refresh,setRefresh]=useState(0);
- const {data:profile,error}=useRead(async()=>{
+ const {data:profile,error}=useRead('profile',async()=>{
   if(!session)return null;
-  const {data,error}=await db.from('profiles').select('*').eq('id',session.user.id).single();
+  const [{data,error},activeSession]=await Promise.all([db.from('profiles').select('*').eq('id',session.user.id).single(),rpc<boolean>('current_session_is_active',{})]);
   if(error)throw error;
+  if(!activeSession&&data.active)throw new Error('Sessão encerrada. Entre novamente.');
   return data as Profile;
  },[session?.user.id,refresh]);
  const ready=Boolean(session&&profile?.id===session.user.id&&profile.active&&!profile.must_change_password);
- const live=useLiveRevision(ready);
- const {data:pending}=useRead(async()=>{
+ useLiveRevision(ready?session?.user.id:undefined);
+ const {data:pending}=useRead('pending-pcp',async()=>{
   if(!ready||profile?.role!=='admin')return 0;
   const {count,error}=await db.from('pcp_requests').select('id',{count:'exact',head:true}).eq('status','pending');
   if(error)throw error;
   return count??0;
- },[ready,profile?.role,refresh,live]);
+ },[session?.user.id,ready,profile?.role,refresh]);
  useEffect(()=>{
   void db.auth.getSession().then(({data})=>setSession(data.session));
-  const {data:{subscription}}=db.auth.onAuthStateChange((_event,next)=>setSession(next));
-  const route=()=>setHash(location.hash);
+  const {data:{subscription}}=db.auth.onAuthStateChange((event,next)=>{
+   if(event==='SIGNED_OUT'){clearDrafts();cache.clear();}
+   setSession(next);
+  });
   const network=()=>{setOnline(navigator.onLine);if(navigator.onLine)setRefresh(n=>n+1);};
-  addEventListener('hashchange',route);addEventListener('online',network);addEventListener('offline',network);
-  return()=>{subscription.unsubscribe();removeEventListener('hashchange',route);removeEventListener('online',network);removeEventListener('offline',network);};
+  addEventListener('online',network);addEventListener('offline',network);
+  return()=>{subscription.unsubscribe();removeEventListener('online',network);removeEventListener('offline',network);};
  },[]);
- async function logout(){clearDrafts();await db.auth.signOut({scope:'local'});location.hash='';}
+ async function logout(){clearDrafts();cache.clear();await db.auth.signOut({scope:'local'});navigate('/',{replace:true});}
  if(!configured)return <div className="login"><div className="login-panel"><img src={logo} alt="Ecosimple"/><h1>Revisão</h1><Notice error="Configure a URL e a chave publicável do ambiente Supabase."/></div></div>;
  if(session===undefined)return <p className="empty">Carregando sessão…</p>;
  if(!session)return <Login/>;
@@ -104,12 +119,12 @@ function App(){
  if(!profile||profile.id!==session.user.id)return <p className="empty">Carregando perfil…</p>;
  if(profile.must_change_password)return <Password logout={logout} done={()=>setRefresh(n=>n+1)}/>;
  const allowed=profile.role==='admin'?pages:pages.slice(0,8);
- const [route,title]=allowed.find(([path])=>hash.split('?')[0]==='#/'+path)??(profile.role==='admin'?pages[2]:pages[0]);
+ const [route,title]=allowed.find(([path])=>location.pathname==='/'+path)??(profile.role==='admin'?pages[2]:pages[0]);
  return <div className="shell"><aside className="sidebar"><div className="brand"><img src={logo} alt="Ecosimple"/></div>
- <nav aria-label="Menu principal">{allowed.map(([path,label,Icon])=><button key={path} title={label} aria-label={path==='pcp'&&pending?label+' · '+pending+' pendentes':label} aria-current={path===route?'page':undefined} className={path===route?'active':''} onClick={()=>{location.hash='/'+path;}}><Icon size={18}/><span>{label}{path==='pcp'&&pending?' · '+pending:''}</span></button>)}</nav></aside>
+ <nav aria-label="Menu principal">{allowed.map(([path,label,Icon])=><button key={path} title={label} aria-label={path==='pcp'&&pending?label+' · '+pending+' pendentes':label} aria-current={path===route?'page':undefined} className={path===route?'active':''} onClick={()=>navigate('/'+path)}><Icon size={18}/><span>{label}{path==='pcp'&&pending?' · '+pending:''}</span></button>)}</nav></aside>
  <div><header className="top"><span className="crumb">Revisão / {title}</span><div className="identity"><strong>{profile.full_name}</strong><button aria-label="Sair" onClick={()=>void logout()}><LogOut size={16}/></button></div></header>
  <main className="workspace"><h1>{title}</h1>{!online&&<Notice error="Sem conexão. Reconecte para registrar operações."/>}
- <Screen key={profile.id+route} route={route} actor={profile} refresh={refresh+live} online={online}/></main></div></div>;
+ <QueryActor.Provider value={profile.id}><Screen key={profile.id+route} route={route} actor={profile} refresh={refresh} online={online}/></QueryActor.Provider></main></div></div>;
 }
 function Login(){
  const task=useTask();
@@ -136,22 +151,29 @@ function Password({done,logout}:{done:()=>void;logout:()=>Promise<void>}){
 function Screen({route,actor,refresh,online}:{route:string;actor:Profile;refresh:number;online:boolean}){
  if(route==='terminal')return <Terminal actor={actor} online={online} refresh={refresh}/>;
  if(['gestao','abertos'].includes(route))return <Board open={route==='abertos'} refresh={refresh}/>;
- if(['producao','qualidade','paradas','relatorios'].includes(route))return <Dashboard route={route} admin={actor.role==='admin'}/>;
+ if(route==='relatorios'&&actor.role==='admin')return <Reports/>;
+ if(['producao','qualidade','paradas','relatorios'].includes(route))return <Dashboard route={route} admin={false}/>;
  if(route==='importar')return <Importer actor={actor}/>;
  return <Records route={route} actor={actor}/>;
+}
+function Reports(){
+ const [operational,setOperational]=useState(false);
+ return <><div className="toolbar"><button className={operational?'':'primary'} aria-pressed={!operational} onClick={()=>setOperational(false)}>Indicadores</button><button className={operational?'primary':''} aria-pressed={operational} onClick={()=>setOperational(true)}>Inventário e rastreabilidade</button></div>
+ {operational?<Suspense fallback={<p>Carregando relatórios…</p>}><OperationalReports/></Suspense>:<Dashboard route="relatorios" admin/>}</>;
 }
 
 const describe=(name:string,value:ReactNode)=><div key={name}><dt>{name}</dt><dd>{value||'—'}</dd></div>;
 function Terminal({actor,online,refresh}:{actor:Profile;online:boolean;refresh:number}){
  const task=useTask();
- const {data:machines,error:machineError}=useRead(()=>references<Machine>('machines','id,code,name'),[]);
- const {data:reasons}=useRead(()=>references<PauseReason>('pause_reasons','id,name,requires_details'),[]);
- const {data:settings}=useRead(appSettings,[]);
- const {data:inbox}=useRead(()=>rpc<{id:string;barcode:string;resolved_at:string}[]>('pcp_inbox',{}),[refresh]);
+ const {data:machines,error:machineError}=useRead('machines',()=>rpc<(Machine&{busy:boolean})[]>('terminal_resources',{}),[refresh]);
+ const {data:reasons}=useRead('pause-reasons',()=>references<PauseReason>('pause_reasons','id,name,requires_details'),[]);
+ const {data:settings}=useRead('settings',appSettings,[]);
+ const {data:inbox}=useRead('pcp-inbox',()=>rpc<{id:string;barcode:string;resolved_at:string}[]>('pcp_inbox',{}),[refresh]);
  const [seen,setSeen]=useState<string[]>([]);
  const resolved=inbox?.find(message=>!seen.includes(message.id));
  const [machine,setMachine]=useState(localStorage.getItem('revisao-machine')||'');
- const [code,setCode]=useState(new URLSearchParams(location.hash.split('?')[1]).get('codigo')||'');
+ const location=useLocation();
+ const [code,setCode]=useState(new URLSearchParams(location.search).get('codigo')||'');
  const [confirmed,setConfirmed]=useState(false);
  const [scan,setScan]=useState<Scan>();const [notice,setNotice]=useState('');
  const [reason,setReason]=useState('');const [details,setDetails]=useState('');
@@ -159,7 +181,12 @@ function Terminal({actor,online,refresh}:{actor:Profile;online:boolean;refresh:n
  const [transfer,setTransfer]=useState('');const [clock,setClock]=useState(Date.now());
  const [adminReason,setAdminReason]=useState('');
  const input=useRef<HTMLInputElement>(null);
- const lookup=async(barcode:string)=>{setScan(await rpc<Scan>('find_piece_by_barcode',{code:barcode.trim()}));};
+ const lookup=async(barcode:string)=>{
+  const [{scanSchema},payload]=await Promise.all([import('./schemas'),rpc<unknown>('find_piece_by_barcode',{code:barcode.trim()})]);
+  const result=scanSchema.safeParse(payload);
+  if(!result.success)throw new Error('A resposta da consulta está fora do formato esperado.');
+  setScan(result.data);
+ };
  useEffect(()=>{if(code)void task.run(()=>lookup(code));},[]);
  useEffect(()=>{if(!scan?.inspection)return;const timer=setInterval(()=>setClock(Date.now()),1000);return()=>clearInterval(timer);},[scan?.inspection]);
  const draftId=scan?.inspection?.id;
@@ -177,7 +204,7 @@ function Terminal({actor,online,refresh}:{actor:Profile;online:boolean;refresh:n
   }catch{sessionStorage.removeItem(draftKey);}
  },[draftKey]);
  function act(operation:string,target:string,data:Record<string,unknown>){void task.run(async()=>{
-  const args={operation,target,data};const key=requestKey(actor.id,operation,args);
+  const args={operation,target,data};const key=await requestKey(actor.id,operation,args);
   await rpc('inspection_action',{...args,request_id:key.id});key.done();
   if(operation==='finish'){
    if(draftKey)sessionStorage.removeItem(draftKey);
@@ -191,13 +218,13 @@ function Terminal({actor,online,refresh}:{actor:Profile;online:boolean;refresh:n
  useEffect(()=>{if(scan){setClockOffset(Date.parse(scan.server_time)-Date.now());setClock(Date.now());}},[scan]);
  const minutes=i?Math.max(0,Math.floor((clock+clockOffset-Date.parse(i.started_at))/60000)):0;
  return <div className="terminal stack"><Panel>
- <label>Revisadeira<select value={validMachine?machine:''} onChange={e=>{setMachine(e.target.value);setConfirmed(false);localStorage.setItem('revisao-machine',e.target.value);}}><option value="">Selecione</option>{machines?.map(m=><option key={m.id} value={m.id}>{m.code} · {m.name}</option>)}</select></label>
+ <label>Revisadeira<select value={validMachine?machine:''} onChange={e=>{setMachine(e.target.value);setConfirmed(false);localStorage.setItem('revisao-machine',e.target.value);}}><option value="">Selecione</option>{machines?.map(m=><option key={m.id} value={m.id}>{m.code} · {m.name} · {m.busy?'Em uso':'Disponível'}</option>)}</select></label>
  <form className="scan stack" onSubmit={e=>{e.preventDefault();setScan(undefined);setNotice('');void task.run(()=>lookup(code));}}>
  <label>OP / Código de barras<input ref={input} autoFocus required autoComplete="off" value={code} onChange={e=>{setCode(e.target.value);setScan(undefined);}}/></label><button className="primary" disabled={inactive}>{task.busy?'Aguarde…':'Buscar peça'}</button></form>
  <Notice error={task.error||machineError}/>{notice&&<p role="status" className="success">{notice}</p>}
  {resolved&&<div className="success stack"><p role="status">O PCP cadastrou a peça {resolved.barcode}.</p><div className="actions"><button disabled={inactive} onClick={()=>{setCode(resolved.barcode);setSeen(items=>[...items,resolved.id]);void task.run(()=>lookup(resolved.barcode));}}>Consultar peça</button><button onClick={()=>setSeen(items=>[...items,resolved.id])}>Dispensar aviso</button></div></div>}
  {scan&&!scan.found&&<><p className="alert">Peça não cadastrada. Solicite ao PCP o cadastro da peça.</p><button disabled={inactive||!validMachine} onClick={()=>void task.run(async()=>{
-  const args={code:code.trim(),machine};const key=requestKey(actor.id,'pcp',args);const result=await rpc<{found:boolean}>('request_piece_registration',{...args,request_id:key.id});key.done();
+  const args={code:code.trim(),machine};const key=await requestKey(actor.id,'pcp',args);const result=await rpc<{found:boolean}>('request_piece_registration',{...args,request_id:key.id});key.done();
   if(result.found)await lookup(code);else setNotice('Solicitação registrada para o PCP.');
  })}>Solicitar cadastro ao PCP</button></>}
  </Panel>{p&&<Panel><div className="title"><h2>{p.descricao_completa}</h2><span className="tag">{states[scan.status||'waiting']}</span></div>
@@ -242,7 +269,7 @@ function Board({open,refresh}:{open:boolean;refresh:number}){
  const [search,setSearch]=useState('');const [filter,setFilter]=useState('');const [days,setDays]=useState(30);
  const [criteria,setCriteria]=useState<Record<string,string[]|boolean|string>>({});
  const [formVersion,setFormVersion]=useState(0);
- const {data:settings}=useRead(appSettings,[refresh]);
+ const {data:settings}=useRead('settings',appSettings,[refresh]);
  useEffect(()=>{if(settings?.concluded_days)setDays(settings.concluded_days);},[settings?.concluded_days]);
  return <><form className="toolbar" key={formVersion} onSubmit={e=>{
   e.preventDefault();const input=new FormData(e.currentTarget), data:Record<string,string[]|boolean|string>={};
@@ -261,7 +288,7 @@ function Board({open,refresh}:{open:boolean;refresh:number}){
 function Column({state,search,days,filters,revision}:{state:string;search:string;days:number;filters:Record<string,unknown>;revision:number}){
  const [page,setPage]=useState(0);
  const [cursors,setCursors]=useState<string[]>([]);
- const {data,error}=useRead(()=>rpc<{rows:Card[];count:number;meters:number;next_cursor:string|null}>('board_page',{state,search,days,filters,cursor_code:cursors[page-1]??null}),[state,search,days,page,revision,filters,cursors]);
+ const {data,error}=useRead('board-page',()=>rpc<{rows:Card[];count:number;meters:number;next_cursor:string|null}>('board_page',{state,search,days,filters,cursor_code:cursors[page-1]??null}),[state,search,days,page,revision,filters,cursors]);
  return <section className="column"><header className="column-head"><div><h2>{states[state]}</h2><span className="count">{data?.count??'—'}</span></div><div>{state==='completed'?'Realizado':'Previsto'} <strong>{meters(data?.meters)}</strong></div></header>
  <div className="column-body"><Notice error={error}/>{!data&&!error&&<small>Carregando…</small>}
  {data?.rows.length===0&&<p className="empty">Nenhuma peça.</p>}
@@ -281,8 +308,8 @@ function Dashboard({route,admin}:{route:string;admin:boolean}){
  const today=isoDay();const [first,setFirst]=useState(today);const [last,setLast]=useState(today);
  const [range,setRange]=useState([today,today]);
  const [dimension,setDimension]=useState(route==='qualidade'?'qualidade':'dia');
- const {data,error}=useRead(()=>rpc<Summary>('dashboard_summary',{first_day:range[0],last_day:range[1]}),range);
- const {data:breakdown,error:breakdownError}=useRead(()=>rpc<{activity_hours:number;rows:{label:string;pieces:number;meters:number;expected:number;second_meters:number}[]}>('dashboard_breakdown',{first_day:range[0],last_day:range[1],dimension}),[...range,dimension]);
+ const {data,error}=useRead('dashboard',()=>rpc<Summary>('dashboard_summary',{first_day:range[0],last_day:range[1]}),range);
+ const {data:breakdown,error:breakdownError}=useRead('dashboard-breakdown',()=>rpc<{activity_hours:number;rows:{label:string;pieces:number;meters:number;expected:number;second_meters:number}[]}>('dashboard_breakdown',{first_day:range[0],last_day:range[1],dimension}),[...range,dimension]);
  function preset(value:string){
   const now=new Date(today+'T00:00:00Z');
   const begin=new Date(now);const end=new Date(now);
@@ -297,16 +324,12 @@ function Dashboard({route,admin}:{route:string;admin:boolean}){
  const exportTask=useTask();
  function exportExcel(){void exportTask.run(async()=>{
   if(!data)return;
-  const {Workbook}=await import('exceljs');const workbook=new Workbook();const sheet=workbook.addWorksheet('Produção');
-  sheet.addRow(['ECOSIMPLE Revisão',...range]);sheet.addRow(['Data','Peças','Metros','Metros segunda']);
-  for(const row of data.trend)sheet.addRow([row.day,row.pieces,row.meters,row.second_meters??0]);
-  sheet.addRow(['Total',data.pieces,data.meters,data.second_meters]);
-  const detail=workbook.addWorksheet('Agrupamento');detail.addRow([dimension,'Peças','Realizado','Previsto','Segunda']);
-  for(const row of breakdown?.rows??[])detail.addRow([row.label,row.pieces,row.meters,row.expected,row.second_meters]);
-  const pauses=workbook.addWorksheet('Paradas');pauses.addRow(['Motivo','Horas de espera']);
-  for(const row of data.pauses)pauses.addRow([row.reason,row.seconds/3600]);
-  workbook.created=new Date();
-  const buffer=await workbook.xlsx.writeBuffer();const url=URL.createObjectURL(new Blob([new Uint8Array(buffer)]));const a=document.createElement('a');a.href=url;a.download='ecosimple-revisao.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  await saveWorkbook('ecosimple-revisao.xlsx',[
+   {name:'Resumo',rows:[['ECOSIMPLE Revisão','Relatório de produção'],['De',range[0]],['Até',range[1]],['Gerado em',dateTime(new Date().toISOString())],['Peças',data.pieces],['Metros realizados',data.meters],['Metros de segunda',data.second_meters]]},
+   {name:'Produção',rows:[['Data','Peças','Metros','Metros segunda'],...data.trend.map(row=>[row.day,row.pieces,row.meters,row.second_meters??0])]},
+   {name:'Agrupamento',rows:[[dimension,'Peças','Realizado','Previsto','Segunda'],...(breakdown?.rows??[]).map(row=>[row.label,row.pieces,row.meters,row.expected,row.second_meters])]},
+   {name:'Paradas',rows:[['Motivo','Horas de espera'],...data.pauses.map(row=>[row.reason,row.seconds/3600])]},
+  ]);
  });}
  return <><form className="toolbar" onSubmit={e=>{e.preventDefault();setRange([first,last]);}}><label>Data inicial<input type="date" value={first} required onChange={e=>setFirst(e.target.value)}/></label><label>Data final<input type="date" value={last} min={first} required onChange={e=>setLast(e.target.value)}/></label><button className="primary">Aplicar período</button>{['Hoje','Ontem','Semana','Mês'].map(value=><button type="button" key={value} onClick={()=>preset(value)}>{value}</button>)}</form>
  <Notice error={error||breakdownError||exportTask.error}/>{!data&&!error&&<p>Carregando indicadores…</p>}{data&&<>
@@ -334,8 +357,8 @@ function Importer({actor}:{actor:Profile}){
  const [edit,setEdit]=useState<{fi:number;pi:number;row:ImportRow}>();
  const [recovered,setRecovered]=useState<string>();const [pendingVersion,setPendingVersion]=useState(0);
  const [reviewed,setReviewed]=useState<string>();
- const {data:pendingImports,error:pendingError}=useRead(()=>rpc<{id:string;created_at:string;files:number}[]>('ready_imports',{}),[pendingVersion,batch,result]);
- const {data:reviewable,error:reviewableError}=useRead(()=>rpc<{id:string;committed_at:string;conflicts:number}[]>('reviewable_imports',{}),[pendingVersion,result]);
+ const {data:pendingImports,error:pendingError}=useRead('ready-imports',()=>rpc<{id:string;created_at:string;files:number}[]>('ready_imports',{}),[pendingVersion,batch,result]);
+ const {data:reviewable,error:reviewableError}=useRead('reviewable-imports',()=>rpc<{id:string;committed_at:string;conflicts:number}[]>('reviewable_imports',{}),[pendingVersion,result]);
  const draft=useRef<{id:string;uploaded:Set<string>}>(null);
  const controller=useRef<AbortController>(null);
  function read(incoming:FileList){void task.run(async()=>{
@@ -350,7 +373,7 @@ function Importer({actor}:{actor:Profile}){
  });}
  const selected=files.flatMap(f=>f.pieces).filter(p=>p.selected);
  const codes=[...new Set(files.flatMap(f=>f.pieces).map(p=>p.normalized.codigo_barras).filter(Boolean))];
- const {data:comparison,error:comparisonError}=useRead(()=>codes.length>0?rpc<{codigo_barras:string;snapshot:Record<string,unknown>}[]>('compare_import_codes',{codes}):Promise.resolve([]),[codes.join('|')]);
+ const {data:comparison,error:comparisonError}=useRead('compare-import',()=>codes.length>0?rpc<{codigo_barras:string;snapshot:Record<string,unknown>}[]>('compare_import_codes',{codes}):Promise.resolve([]),[codes.join('|')]);
  const existing=new Map(comparison?.map(row=>[row.codigo_barras,row.snapshot]));
  const rows=files.flatMap((f,fi)=>f.pieces.map((p,pi)=>({p,fi,pi}))).filter(({p})=>JSON.stringify(p.normalized).toLowerCase().includes(search.toLowerCase()));
  function editRow(form:HTMLFormElement){
@@ -389,7 +412,7 @@ function Importer({actor}:{actor:Profile}){
    }
    await rpc('stage_import',{batch:id,files:files.map(({file:_,...f})=>f)});setBatch(id);
   }
-  const key=requestKey(actor.id,'import',id);
+  const key=await requestKey(actor.id,'import',id);
   setResult(await rpc('commit_import',{batch:id,request_id:key.id}));key.done();
  });}
  return <><Panel><label className="upload" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();read(e.dataTransfer.files);}}><FileUp size={32}/> Solte os PDFs do Microdata ou selecione arquivos<input type="file" multiple accept="application/pdf,.pdf" disabled={task.busy} onChange={e=>{if(e.target.files)read(e.target.files);e.target.value='';}}/></label>
@@ -434,7 +457,7 @@ function Records({route,actor}:{route:string;actor:Profile}){
  const initial=new Date(today+'T00:00:00Z');initial.setUTCDate(initial.getUTCDate()-29);
  const [history,setHistory]=useState({first_day:initial.toISOString().slice(0,10),last_day:today,search:'',filters:{}});
  const [cursors,setCursors]=useState<{after_date:unknown;after_id:unknown}[]>([]);
- const {data,error}=useRead<Record<string,unknown>[]>(async()=>{
+ const {data,error}=useRead<Record<string,unknown>[]>('records',async()=>{
   if(route==='historico'){
    const records=await rpc<Record<string,unknown>[]>('get_history',{...history,...cursors[page-1]});
    return records.map(record=>({...record,barcode:(record.piece_snapshot as {codigo_barras?:string}).codigo_barras}));
@@ -469,14 +492,14 @@ function Records({route,actor}:{route:string;actor:Profile}){
  }}>Próxima</button></div></Panel>
  {menu&&<Panel><h2>{kind==='pcp'?'Cancelar solicitação':'Arquivar registro'} · {menu.label}</h2>
  <form className="stack" onSubmit={e=>{e.preventDefault();void task.run(async()=>{
-  const args={kind,target:menu.id,reason:explanation.trim()};const key=requestKey(actor.id,'archive',args);
+  const args={kind,target:menu.id,reason:explanation.trim()};const key=await requestKey(actor.id,'archive',args);
   await rpc('archive_record',{...args,request_id:key.id});key.done();setMenu(undefined);setVersion(v=>v+1);
  });}}><label>Justificativa<input required value={explanation} onChange={e=>setExplanation(e.target.value)}/></label>
  <div className="actions"><button type="button" onClick={()=>setMenu(undefined)}>Voltar</button><button className="primary" disabled={task.busy||!explanation.trim()}>Confirmar</button></div></form></Panel>}
  {correction&&<Correction row={correction} piece={route==='pecas'} actor={actor} done={()=>{setCorrection(undefined);setVersion(v=>v+1);}} close={()=>setCorrection(undefined)}/>}
  {reference&&<Panel><h2>Editar {String(reference.code)}</h2><form key={String(reference.id)} className="form-grid" onSubmit={e=>{e.preventDefault();const fields=new FormData(e.currentTarget);void task.run(async()=>{
   const args={kind,target:reference.id,patch:{name:fields.get('name'),active:fields.get('active')==='on',location:fields.get('location'),description:fields.get('description'),requires_details:fields.get('details')==='on'},reason:String(fields.get('reason'))};
-  const key=requestKey(actor.id,'edit_reference',args);await rpc('edit_reference',{...args,request_id:key.id});key.done();setReference(undefined);setVersion(v=>v+1);
+  const key=await requestKey(actor.id,'edit_reference',args);await rpc('edit_reference',{...args,request_id:key.id});key.done();setReference(undefined);setVersion(v=>v+1);
  });}}><label>Nome<input name="name" required defaultValue={String(reference.name)}/></label><label><input type="checkbox" name="active" defaultChecked={Boolean(reference.active)}/> Ativo</label>
  {kind==='machine'?<><label>Local<input name="location" defaultValue={String(reference.location??'')}/></label><label>Descrição<input name="description" defaultValue={String(reference.description??'')}/></label></>:<label><input type="checkbox" name="details" defaultChecked={Boolean(reference.requires_details)}/> Exigir detalhes</label>}
  <label>Justificativa<input name="reason" required/></label><button type="button" onClick={()=>setReference(undefined)}>Voltar</button><button className="primary" disabled={task.busy}>Salvar</button></form></Panel>}
@@ -509,7 +532,7 @@ function Records({route,actor}:{route:string;actor:Profile}){
 }
 function RecoveredBatch({batch,actor,done,close}:{batch:string;actor:Profile;done:()=>void;close:()=>void}){
  const task=useTask();const [summary,setSummary]=useState<Record<string,number>>();const [reason,setReason]=useState('');const [page,setPage]=useState(0);
- const {data,error}=useRead(async()=>{
+ const {data,error}=useRead('batch-preview',async()=>{
   const {data,error}=await db.from('import_items').select('selected,normalized_data,import_files!inner(import_id)').eq('import_files.import_id',batch).order('page_no').order('block_no').limit(1000);
   if(error)throw error;
   return data as unknown as {selected:boolean;normalized_data:ImportRow['normalized']}[];
@@ -519,21 +542,21 @@ function RecoveredBatch({batch,actor,done,close}:{batch:string;actor:Profile;don
  <div className="table-scroll"><table><thead><tr><th>Código</th><th>Descrição</th><th>Previsto</th><th>Seleção</th></tr></thead><tbody>{data.slice(page*20,page*20+20).map((row,i)=><tr key={i}><td>{row.normalized_data.codigo_barras}</td><td>{row.normalized_data.descricao_completa}</td><td>{meters(row.normalized_data.metragem_prevista)}</td><td>{row.selected?'Incluir':'Omitir'}</td></tr>)}</tbody></table></div>
  <div className="pager"><button disabled={!page} onClick={()=>setPage(n=>n-1)}>Anterior</button><button disabled={(page+1)*20>=data.length} onClick={()=>setPage(n=>n+1)}>Próxima</button></div></>}
  {summary?<p className="success">{summary.novas} novas · {summary.iguais} iguais · {summary.conflitos} conflitos · {summary.omitidas} omitidas</p>:<>
- <button className="primary" disabled={!data?.some(row=>row.selected)||task.busy} onClick={()=>void task.run(async()=>{const key=requestKey(actor.id,'import',batch);setSummary(await rpc('commit_import',{batch,request_id:key.id}));key.done();done();})}>Confirmar lote recuperado</button>
+ <button className="primary" disabled={!data?.some(row=>row.selected)||task.busy} onClick={()=>void task.run(async()=>{const key=await requestKey(actor.id,'import',batch);setSummary(await rpc('commit_import',{batch,request_id:key.id}));key.done();done();})}>Confirmar lote recuperado</button>
  <label>Justificativa para cancelar<input value={reason} onChange={e=>setReason(e.target.value)}/></label>
- <button disabled={!reason.trim()||task.busy} onClick={()=>void task.run(async()=>{const args={batch,reason:reason.trim()};const key=requestKey(actor.id,'cancel_import',args);await rpc('cancel_staged_import',{...args,request_id:key.id});key.done();done();close();})}>Cancelar lote</button></>}
+ <button disabled={!reason.trim()||task.busy} onClick={()=>void task.run(async()=>{const args={batch,reason:reason.trim()};const key=await requestKey(actor.id,'cancel_import',args);await rpc('cancel_staged_import',{...args,request_id:key.id});key.done();done();close();})}>Cancelar lote</button></>}
  <button onClick={close}>Fechar</button></Panel>;
 }
 function ConflictReview({batch,actor,done,close}:{batch:string;actor:Profile;done:()=>void;close:()=>void}){
  const task=useTask();const [version,setVersion]=useState(0);const [selected,setSelected]=useState('');const [reason,setReason]=useState('');
- const {data,error}=useRead(()=>rpc<{id:string;candidate:ImportRow['normalized'];current_piece:Record<string,unknown>;expected_version:string}[]>('import_conflicts',{batch}),[batch,version]);
+ const {data,error}=useRead('import-conflicts',()=>rpc<{id:string;candidate:ImportRow['normalized'];current_piece:Record<string,unknown>;expected_version:string}[]>('import_conflicts',{batch}),[batch,version]);
  const row=data?.find(item=>item.id===selected);
  const changes=row?(Object.keys(editableFields) as EditableField[]).filter(key=>row.candidate[key]!==row.current_piece[key]):[];
  return <Panel><h2>Conferir divergências</h2><Notice error={error||task.error}/><label>Ficha<select value={selected} onChange={e=>{setSelected(e.target.value);setReason('');}}><option value="">Selecione</option>{data?.map(item=><option key={item.id} value={item.id}>{item.candidate.codigo_barras} · pág. {item.candidate.pagina_origem}</option>)}</select></label>
  {row&&<><div className="table-scroll"><table><thead><tr><th>Campo</th><th>Cadastro</th><th>Ficha importada</th></tr></thead><tbody>{changes.map(key=><tr key={key}><th>{editableFields[key]}</th><td>{String(row.current_piece[key]??'—')}</td><td>{String(row.candidate[key]??'—')}</td></tr>)}</tbody></table></div>
  {!changes.length&&<p>Revise a origem e o estado do cadastro antes de aprovar.</p>}
  <label>Justificativa<input value={reason} onChange={e=>setReason(e.target.value)}/></label><button className="primary" disabled={task.busy||!reason.trim()||!!row.current_piece.deleted_at} onClick={()=>void task.run(async()=>{
-  const args={target:row.id,expected_version:row.expected_version,reason:reason.trim()};const key=requestKey(actor.id,'resolve_conflict',args);
+  const args={target:row.id,expected_version:row.expected_version,reason:reason.trim()};const key=await requestKey(actor.id,'resolve_conflict',args);
   await rpc('resolve_import_conflict',{...args,request_id:key.id});key.done();setSelected('');setVersion(n=>n+1);done();
  })}>Aplicar ficha importada</button></>}
  <button onClick={close}>Fechar</button></Panel>;
@@ -552,10 +575,10 @@ function Correction({row,piece,actor,done,close}:{row:Record<string,unknown>;pie
   if(!reason.trim())throw new Error('Informe a justificativa.');
   if(operation==='correct_piece'){
    const args={target:row.id,patch:preview,expected_version:row.updated_at,reason:reason.trim()};
-   const key=requestKey(actor.id,operation,args);await rpc(operation,{...args,request_id:key.id});key.done();
+   const key=await requestKey(actor.id,operation,args);await rpc(operation,{...args,request_id:key.id});key.done();
   }else{
    const data={...(preview??{}),reason:reason.trim(),expected_version:row.updated_at};
-   const args={operation,target:row.id,data};const key=requestKey(actor.id,operation,args);
+   const args={operation,target:row.id,data};const key=await requestKey(actor.id,operation,args);
    await rpc('inspection_action',{...args,request_id:key.id});key.done();
   }
   done();
@@ -593,8 +616,8 @@ function canonicalTime(value:string){
 }
 function TimingEditor({row,actor,done}:{row:Record<string,unknown>;actor:Profile;done:()=>void}){
  const task=useTask();
- const {data,error}=useRead(()=>rpc<Span[]>('inspection_timeline',{target:row.id}),[row.id]);
- const {data:refs,error:refsError}=useRead(()=>Promise.all([
+ const {data,error}=useRead('inspection-timeline',()=>rpc<Span[]>('inspection_timeline',{target:row.id}),[row.id]);
+ const {data:refs,error:refsError}=useRead('timing-references',()=>Promise.all([
   list<Profile>('profiles','id,full_name'),list<Machine>('machines','id,name'),list<PauseReason>('pause_reasons','id,name'),
  ]),[]);
  const [spans,setSpans]=useState<Span[]>();const [preview,setPreview]=useState<Span[]>();const [reason,setReason]=useState('');
@@ -620,7 +643,7 @@ function TimingEditor({row,actor,done}:{row:Record<string,unknown>;actor:Profile
  <label>Justificativa da correção de horários<input value={reason} onChange={e=>setReason(e.target.value)}/></label>
  <button className="primary" disabled={task.busy||!reason.trim()} onClick={()=>void task.run(async()=>{
   const args={target:row.id,expected_version:row.updated_at,reason:reason.trim(),timeline:preview};
-  const key=requestKey(actor.id,'correct_timing',args);await rpc('correct_inspection_timing',{...args,request_id:key.id});key.done();done();
+  const key=await requestKey(actor.id,'correct_timing',args);await rpc('correct_inspection_timing',{...args,request_id:key.id});key.done();done();
  })}>Confirmar horários</button></>}</section>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+createRoot(document.getElementById('root')!).render(<HashRouter><QueryClientProvider client={cache}><App/></QueryClientProvider></HashRouter>);

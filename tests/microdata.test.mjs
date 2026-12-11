@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { parsePdf, decimal } from '../src/microdata.ts';
@@ -9,7 +9,7 @@ test('decimais brasileiros',()=>{
   assert.equal(decimal('0,0'),0);
   for (const invalid of ['', '-1','1,1234','1e3','NaN','1.5']) assert.equal(decimal(invalid),null);
 });
-test('quatro PDFs Microdata', {skip:!process.env.TEST_PRIVATE_PDFS}, async ()=>{
+test.skipIf(!process.env.TEST_PRIVATE_PDFS)('quatro PDFs Microdata', async ()=>{
   const expected = JSON.parse(await readFile(new URL('expected-results.json',root),'utf8'));
   const totals = {'11':[3,6,450],'18':[7,13,465.5],'19':[4,8,195],'4':[2,4,209]};
   const yarnCounts = {'4':[4,4],'11':[12,6],'18':[13,49],'19':[8,10]};

@@ -1,6 +1,6 @@
 # Arquitetura e regras implementadas
 
-O frontend estático usa React, TypeScript estrito e Vite com base /revisao/. As rotas por fragmento permitem recarregar um endereço interno no GitHub Pages. O logotipo fornecido e os tokens de estilo lidos do checkout Kanban dão identidade visual ao sistema. PDF.js usa worker servido pela própria aplicação. O Excel é carregado quando solicitado.
+O frontend estático usa React, TypeScript estrito e Vite com base /revisao/. O React Router gerencia as rotas por fragmento. O TanStack Query guarda dados por sessão e filtros. O Zod valida a consulta de código e o Recharts exibe a produção e o Pareto. O logotipo fornecido, as fontes locais e os tokens de estilo lidos do checkout Kanban dão identidade visual ao sistema. PDF.js usa worker servido pela própria aplicação. Os gráficos, relatórios operacionais e Excel são carregados quando solicitados.
 
 ## Banco de dados
 
@@ -19,6 +19,7 @@ O frontend estático usa React, TypeScript estrito e Vite com base /revisao/. As
 13. **20261210001300_import_conflict_review.sql** vincula a resolução auditada de divergências à ficha original do lote.
 14. **20261210001400_board_filters.sql** fornece paginação por cursor, projeção por estado, filtros e alertas de idade no quadro.
 15. **20261210001500_reference_editing.sql** edita revisadeiras e motivos com auditoria e preserva as regras dos registros ativos.
+16. **20261210001600_traceability_and_realtime.sql** fornece o relatório de origem e separa os eventos de inventário e solicitações PCP.
 
 O fluxo operacional usa trava da peça antes da revisão. Início e retomada travam perfil e revisadeira, nesta ordem. Índices únicos restringem peça em aberto, revisadeira e revisor em execução e resultado oficial. Importação e PCP compartilham trava por código. O commit de lote percorre os códigos ordenados. O recibo e a operação são persistidos na mesma transação.
 

@@ -49,6 +49,7 @@ test('migrations, RLS, transições, idempotência e métricas em Postgres WASM'
  const action=(operation,id,data,request=crypto.randomUUID())=>scalar('select public.inspection_action($1,$2,$3,$4)',[operation,id,JSON.stringify(data),request]);
  const startKey=crypto.randomUUID(), startData={machine_id:machine,machine_confirmed:true};
  const start=await action('start',scan.piece.id,startData,startKey);
+ assert.equal((await scalar('select public.terminal_resources()'))[0].busy,true);
  assert.deepEqual(await action('start',scan.piece.id,startData,startKey),start);
  await assert.rejects(()=>action('start',scan.piece.id,startData),/BUSY|CONFLICT/);
  await assert.rejects(()=>action('start',scan.piece.id,{},startKey),/CONFLICT/);
@@ -117,6 +118,7 @@ test('migrations, RLS, transições, idempotência e métricas em Postgres WASM'
  await scalar('select public.manage_profile($1,$1,$2,$3,$4)',[ids.revisor,'complete',JSON.stringify({session_id:ids.revisor}),null]);
  await login('revisor');
  assert.equal((await scalar('select public.find_piece_by_barcode($1)',[piece.codigo_barras])).found,true);
+ await assert.rejects(()=>scalar('select public.traceability_report($1)',[piece.codigo_barras]),/FORBIDDEN/);
  await login('admin');
  assert.equal(await scalar('select public.update_setting($1,$2,$3)',['variance_percent',12,'Ajuste sintético']),12);
  const original=await scalar('select updated_at::text from public.fabric_pieces where id=$1',[scan.piece.id]);
@@ -166,6 +168,14 @@ test('migrations, RLS, transições, idempotência e métricas em Postgres WASM'
  await repair(corrected);
  const after=await scalar('select public.dashboard_summary($1,$1)',['2026-04-07']);
  assert.equal(after.pieces,1);assert.equal(after.meters,100);assert.equal(after.productivity,200);
+ const currentTiming=await scalar('select updated_at::text from public.inspections where id=$1',[timed.id]);
+ const midnight=[['2026-04-07T23:48:00-03:00','2026-04-07T23:58:00-03:00'],['2026-04-07T23:58:00-03:00','2026-04-08T00:08:00-03:00'],['2026-04-08T00:08:00-03:00','2026-04-08T00:28:00-03:00']];
+ const crossed=timeline.map((t,i)=>({...t,started_at:midnight[i][0],ended_at:midnight[i][1]}));
+ await scalar('select public.correct_inspection_timing($1,$2,$3,$4,$5)',[timed.id,currentTiming,'Virada de data sintética',JSON.stringify(crossed),crypto.randomUUID()]);
+ const previousDay=await scalar('select public.dashboard_summary($1,$1)',['2026-04-07']);
+ const nextDay=await scalar('select public.dashboard_summary($1,$1)',['2026-04-08']);
+ assert.equal(previousDay.pieces,0);assert.equal(previousDay.pauses[0].seconds,120);
+ assert.equal(nextDay.pieces,1);assert.equal(nextDay.pauses[0].seconds,480);assert.equal(nextDay.productivity,200);
  const pendingBatch=crypto.randomUUID();
  await db.exec('reset role');
  await db.query("insert into storage.objects values('microdata-pdfs',$1)",[pendingBatch+'/'+hash+'.pdf']);
@@ -182,7 +192,16 @@ test('migrations, RLS, transições, idempotência e métricas em Postgres WASM'
  assert.equal(conflict.current_piece.cliente,'Cliente sintético');
  const resolved=await scalar('select public.resolve_import_conflict($1,$2,$3,$4)',[conflict.id,conflict.expected_version,'Conferência sintética',crypto.randomUUID()]);
  assert.equal(resolved.cliente,'Correção da nova origem');
+ const trace=await scalar('select public.traceability_report($1)',[piece.codigo_barras]);
+ assert.equal(trace.source.page,1);assert.equal(trace.piece.cliente,resolved.cliente);assert.equal(trace.reviews[0].status,'completed');
  assert.deepEqual(await scalar('select public.import_conflicts($1)',[pendingBatch]),[]);
  assert.equal((await scalar('select public.get_history($1,$1,$2,$3)',[today,piece.codigo_barras,'{}']))[0].piece_snapshot.cliente,null);
+ await action('authorize',scan.piece.id,{reason:'Validação sintética de reinspeção'});
+ await login('revisor');
+ const reinspection=await action('start',scan.piece.id,startData);
+ assert.equal((await scalar('select public.dashboard_summary($1,$1)',[today])).meters,100);
+ await action('finish',reinspection.inspection.id,{actual_meters:70,quality:false});
+ const replacement=await scalar('select public.dashboard_summary($1,$1)',[today]);
+ assert.equal(replacement.pieces,1);assert.equal(replacement.meters,70);assert.equal(replacement.second_meters,0);
  }finally{await db.close();}
 });

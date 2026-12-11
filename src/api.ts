@@ -13,13 +13,15 @@ export async function rpc<T>(name:string,args:Record<string,unknown>):Promise<T>
  if(error) throw error;
  return data as T;
 }
-export function requestKey(actor:string, operation:string, args:unknown) {
- const key='revisao:'+actor+':'+operation;
- const payload=JSON.stringify(args);
+export async function requestKey(actor:string, operation:string, args:unknown) {
+ const data=new TextEncoder().encode(JSON.stringify(args));
+ const digest=await crypto.subtle.digest('SHA-256',data);
+ const hash=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+ const key='revisao:'+actor+':operation:'+operation+':'+hash;
  const raw=sessionStorage.getItem(key);
- const saved=raw?JSON.parse(raw) as {payload:string;id:string}:null;
- const id=saved?.payload===payload?saved.id:crypto.randomUUID();
- sessionStorage.setItem(key,JSON.stringify({payload,id}));
+ const saved=raw?JSON.parse(raw) as {expires:number;id:string}:null;
+ const id=saved&&saved.expires>Date.now()?saved.id:crypto.randomUUID();
+ sessionStorage.setItem(key,JSON.stringify({id,expires:Date.now()+12*3600000}));
  return {id,done:()=>sessionStorage.removeItem(key)};
 }
 export function clearDrafts(){
@@ -28,6 +30,4 @@ export function clearDrafts(){
 export interface Profile { id:string; login:string; full_name:string; active:boolean; must_change_password:boolean; role:'admin'|'revisor' }
 export interface Machine {id:string;code:string;name:string}
 export interface PauseReason {id:string;name:string;requires_details:boolean}
-export interface Piece {id:string;codigo_barras:string;tear:string;artigo:string;cliente:string;cor:string;pedido:string;ligamento_tear:string;descricao_completa:string;situacao_microdata:string;item:string;numero_peca:string;metragem_prevista:number}
-export interface Scan {found:boolean;piece?:Piece;status?:string;server_time:string;reinspection?:boolean;inspection?:{id:string;started_at:string;machine_id:string;reviewer_id:string;pause_reason:string|null;actual_meters:number|null;quality:boolean|null}}
 export const states:Record<string,string>={waiting:'Aguardando',running:'Em revisão',paused:'Pausada',completed:'Concluída',cancelled:'Cancelada'};

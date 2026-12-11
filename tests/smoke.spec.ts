@@ -38,12 +38,13 @@ test('terminal por teclado, pausa, retomada, finalização e solicitação PCP',
   if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
   const json=(body:unknown)=>route.fulfill({status:200,headers,body:JSON.stringify(body)});
   if(pathname.endsWith('/profiles'))return json(profile);
-  if(pathname.endsWith('/machines'))return json([{id:machine,code:'R1',name:'Revisadeira 1'}]);
+  if(pathname.endsWith('/current_session_is_active'))return json(true);
+  if(pathname.endsWith('/terminal_resources'))return json([{id:machine,code:'R1',name:'Revisadeira 1',busy:status==='running'}]);
   if(pathname.endsWith('/pause_reasons'))return json([{id:reason,name:'Fim de turno',requires_details:false}]);
   if(pathname.endsWith('/app_settings'))return json([]);
   if(pathname.endsWith('/find_piece_by_barcode')){
    if(req.postDataJSON().code!==code)return json({found:false,server_time:now});
-   return json({found:true,status,server_time:now,piece:{id:'synthetic-piece',codigo_barras:code,descricao_completa:'Tecido sintético',metragem_prevista:0},inspection:status==='waiting'?undefined:{id:inspection,reviewer_id:actor,started_at:now}});
+   return json({found:true,status,server_time:now,piece:{id:'synthetic-piece',codigo_barras:code,descricao_completa:'Tecido sintético',metragem_prevista:0,tear:'E00001',artigo:'00001',cor:'01',ligamento_tear:'TELA',situacao_microdata:'000',item:'1',numero_peca:'1'},inspection:status==='waiting'?null:{id:inspection,reviewer_id:actor,machine_id:machine,started_at:now,pause_reason:null,actual_meters:null,quality:null}});
   }
   if(pathname.endsWith('/inspection_action')){
    const body=req.postDataJSON();

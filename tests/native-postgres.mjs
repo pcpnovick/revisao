@@ -87,6 +87,18 @@ try{
  ]);
  await cancel(resumed);
  if(resumed.id!==pause.id)await cancel(pause);
+ const transferred=(await start(terminals[0],pieces[20])).inspection;
+ const priority=(await master.query("select id from public.pause_reasons where code='PRIORITY_CHANGE'")).rows[0].id;
+ const transferData={machine_id:terminals[1].machine,machine_confirmed:true,reason:'Transferência sintética'};
+ await action(terminals[0],'pause',transferred.id,{reason_id:priority});
+ await assert.rejects(()=>action(terminals[1],'resume',transferred.id,transferData),/transferência exige autorização/);
+ await action(terminals[0],'resume',transferred.id,{machine_id:terminals[0].machine,machine_confirmed:true});
+ await action(terminals[0],'pause',transferred.id,{reason_id:reason});
+ const acceptedTransfer=(await action(terminals[1],'resume',transferred.id,transferData)).inspection;
+ assert.equal(acceptedTransfer.started_by,terminals[0].uid);
+ assert.equal(acceptedTransfer.current_reviewer_id,terminals[1].uid);
+ assert.equal(acceptedTransfer.current_machine_id,terminals[1].machine);
+ await cancel(acceptedTransfer);
  const raceCode='904000000000090';
  const first=await stage([raceCode]);
  const second=await stage([raceCode]);
@@ -100,6 +112,7 @@ try{
  assert.equal((await master.query("select count(*)::int n from public.inspection_segments where ended_at is null")).rows[0].n,0);
  assert.equal((await master.query("select count(*)::int n from public.inspection_pauses where ended_at is null")).rows[0].n,0);
  console.log('Concorrência: 7 cenários aprovados, incluindo 10 terminais e corrida entre importação e PCP.');
+ console.log('Transferência: tomada após fim de turno aprovada e tomada após mudança de prioridade rejeitada.');
  if(process.env.TEST_BENCHMARK==='1'){
   const source=(await master.query('select id from public.import_items limit 1')).rows[0].id;
   await master.query(`
