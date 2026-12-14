@@ -9,7 +9,7 @@ create function auth.uid() returns uuid language sql stable as $$ select nullif(
 grant usage on schema auth to authenticated,anon;
 create schema storage;
 create table storage.buckets(id text primary key,name text,public boolean,file_size_limit int,allowed_mime_types text[]);
-create table storage.objects(bucket_id text,name text);
+create table storage.objects(bucket_id text,name text,created_at timestamptz not null default now());
 alter table storage.objects enable row level security;
 create schema realtime;
 create table realtime.messages(id int);

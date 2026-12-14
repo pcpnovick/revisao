@@ -46,3 +46,47 @@ test('gera Excel de indicadores e rastreabilidade usando dados sintéticos',asyn
  expect(rendered.subarray(0,5).toString('ascii')).toBe('%PDF-');
  expect(rendered.length).toBeGreaterThan(5000);
 });
+
+test('aplica seleções pesquisadas e só remove órfão depois da confirmação',async({page})=>{
+ const actor='12345678-0000-4000-9000-000000000006';
+ const orphan='12345678-0000-4000-9000-000000000007/'+'a'.repeat(64)+'.pdf';
+ const profile={id:actor,login:'admin.sintetico',full_name:'Admin Sintético',active:true,must_change_password:false,role:'admin'};
+ const session={access_token:'a.b.c',refresh_token:'synthetic-admin',token_type:'bearer',expires_in:3600,expires_at:Math.floor(Date.now()/1000)+3600,user:{id:actor,aud:'authenticated',role:'authenticated'}};
+ await page.addInitScript(value=>localStorage.setItem('sb-127-auth-token',JSON.stringify(value)),session);
+ let removed=0;
+ const applied:unknown[]=[];
+ await page.route('http://127.0.0.1:54399/**',async route=>{
+  const request=route.request(), endpoint=new URL(request.url()).pathname.split('/').at(-1);
+  const headers={'access-control-allow-origin':'*','access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'*','content-type':'application/json'};
+  if(request.method()==='OPTIONS')return route.fulfill({status:204,headers});
+  if(request.method()==='HEAD')return route.fulfill({status:200,headers:{...headers,'content-range':'*/0'}});
+  const payload=request.method()==='POST'?request.postDataJSON():null;
+  if(endpoint==='board_page'&&payload?.filters.cliente)applied.push(payload.filters);
+  if(endpoint==='verify-import'){
+   expect(payload.orphan).toBe(orphan);removed++;
+  }
+  const data:Record<string,unknown>={
+   profiles:profile,current_session_is_active:true,
+   board_page:{rows:[],count:0,meters:0,next_cursor:null},
+   filter_choices:payload?.search==='sintético'?[{value:'Cliente Sintético, Setor A'},{value:'Cliente Sintético B'}]:[],
+   list_orphan_pdfs:removed?[]:[{path:orphan,created_at:'2026-04-01T00:00:00Z',pending:false}],
+   'verify-import':{ok:true},
+  };
+  return route.fulfill({status:200,headers,body:JSON.stringify(data[endpoint??'']??[])});
+ });
+ await page.goto('/revisao/#/gestao',{waitUntil:'domcontentloaded'});
+ await page.getByText('Mais filtros',{exact:true}).click();
+ await page.getByRole('combobox',{name:'Campo'}).selectOption('cliente');
+ await page.getByRole('textbox',{name:'Buscar opções'}).fill('sintético');
+ await page.getByRole('button',{name:'Cliente Sintético, Setor A',exact:true}).click();
+ await page.getByRole('button',{name:'Cliente Sintético B',exact:true}).click();
+ await page.getByRole('button',{name:'Aplicar',exact:true}).click();
+ await expect.poll(()=>applied).toContainEqual({cliente:['Cliente Sintético, Setor A','Cliente Sintético B']});
+ await page.getByRole('button',{name:'Importar OPs'}).click();
+ await page.getByRole('button',{name:'Conferir PDFs órfãos'}).click();
+ await page.getByRole('button',{name:'Selecionar para remoção'}).click();
+ expect(removed).toBe(0);
+ await page.getByRole('button',{name:'Confirmar exclusão definitiva'}).click();
+ await expect(page.getByText('Nenhum PDF elegível.')).toBeVisible();
+ expect(removed).toBe(1);
+});

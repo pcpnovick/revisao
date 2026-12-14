@@ -20,6 +20,8 @@ O frontend estático usa React, TypeScript estrito e Vite com base /revisao/. O 
 14. **20261210001400_board_filters.sql** fornece paginação por cursor, projeção por estado, filtros e alertas de idade no quadro.
 15. **20261210001500_reference_editing.sql** edita revisadeiras e motivos com auditoria e preserva as regras dos registros ativos.
 16. **20261210001600_traceability_and_realtime.sql** fornece o relatório de origem e separa os eventos de inventário e solicitações PCP.
+17. **20261210001700_verified_import_and_orphan_cleanup.sql** vincula o staging à extração Deno, audita correções e arbitra staging e limpeza pela mesma trava de lote.
+18. **20261210001800_searchable_filters.sql** oferece sugestões autorizadas, filtros múltiplos e inventário por dimensão e idade.
 
 O fluxo operacional usa trava da peça antes da revisão. Início e retomada travam perfil e revisadeira, nesta ordem. Índices únicos restringem peça em aberto, revisadeira e revisor em execução e resultado oficial. Importação e PCP compartilham trava por código. O commit de lote percorre os códigos ordenados. O recibo e a operação são persistidos na mesma transação.
 
@@ -29,4 +31,6 @@ O resultado oficial é atribuído pela conclusão dentro de datas locais convert
 
 ## Importação
 
-Até 10 arquivos de 25 MiB e 100 páginas por arquivo, com até 1.000 fichas por lote. O parser preserva identificadores, espaços internos, linhas de fios e pontos do PDF. O navegador calcula SHA-256, valida a assinatura e coloca o PDF no bucket privado. A função verify-import baixa o objeto pelo caminho autorizado, confere tipo, tamanho, assinatura e hash e registra um atestado que o staging exige. A confirmação valida os campos normalizados no servidor e conserva o cadastro em caso de divergência. A correspondência entre cada campo normalizado e a página original ainda depende da conferência humana na prévia. As alterações de cadastro posteriores registram justificativa e preservam os snapshots dos apontamentos.
+Até 10 arquivos de 25 MiB e 100 páginas por arquivo, com até 1.000 fichas por lote. O navegador calcula SHA-256 e monta a prévia. A função verify-import baixa o original do bucket privado, confere tipo, tamanho, assinatura e hash e reexecuta o parser no Deno. O staging confere página, posição e campos da prévia. Pontos, fios e diagnósticos vêm da extração do servidor. Correções manuais nos campos permitidos são auditadas com os valores anteriores e a justificativa. Um código de barras válido extraído da ficha permanece fixo na prévia.
+
+Um administrador pode consultar e remover, um por vez, PDFs sem vínculo com registros de importação após sete dias. A reserva de limpeza e o staging usam a mesma trava por lote. A reserva bloqueia uma nova vinculação e o reaproveitamento daquele caminho. Os bytes são removidos pela API de Storage. A auditoria confirma a ausência do objeto e permite retomar uma remoção interrompida. A referência de qualquer lote, inclusive cancelado, protege o original.

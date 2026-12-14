@@ -15,6 +15,8 @@
 | Restauração física local | Cópia de cluster sintético restaurada em outra porta. Contagens de peças, revisões, auditoria e recibos e os agregados diários conferiram. |
 | Playwright no Edge | 3 cenários aprovados. Login e rota recarregada nas cinco larguras. Terminal por teclado, pausa, retomada, conclusão e recuperação offline. Downloads sintéticos de Excel e impressão PDF em indicadores e rastreabilidade. |
 | Auditoria npm | Lockfile final com 0 alertas críticos, 0 altos e 2 moderados em minimatch, transitivo da variante Node da biblioteca de Excel. O frontend usa a variante de navegador. |
+| Extração Deno | O servidor reextraiu as quatro amostras privadas e conferiu os campos com o JSON. O teste SQL rejeitou prévia divergente sem justificativa e verificou que uma correção permitida conserva os pontos extraídos no servidor. |
+| Limpeza e filtros | SQL confirmou a proteção de originais vinculados e recentes, a reserva persistente, a retomada e a auditoria. Em PostgreSQL nativo, staging e reserva de limpeza do mesmo PDF foram mutuamente exclusivos. O Playwright verificou a seleção de vários valores pesquisados, inclusive um valor com vírgula, e a confirmação explícita da exclusão sintética. |
 
 Os testes locais simulam os serviços de autenticação, storage e realtime. As Edge Functions e a vinculação do projeto GitHub Pages precisam de validação real em homologação. Os artefatos privados de importação e os clusters locais são ignorados pelo Git.
 
@@ -42,6 +44,6 @@ Os números do parser excluem upload e navegador. Os números do banco excluem P
 
 - Homologar a pilha Supabase com Auth, Storage, Realtime e Edge Functions reais, incluindo criação e redefinição de credenciais, políticas de bucket e canal privado, interrupção de upload, Supabase Advisors e backup do provedor. O projeto oficial está vazio. Branch de homologação nesse projeto exige upgrade. A homologação ficou local por decisão do usuário.
 - Validar em campo o scanner, a conferência dos valores de fios pelo PCP, a latência ponta a ponta, a sincronização Realtime até 2 s, a acessibilidade completa e a estabilidade sob rede de produção.
-- Completar recuperação quando a falha antecede o staging, limpeza de originais órfãos e conferência independente dos campos extraídos no servidor. Lotes já no staging podem ser recuperados ou cancelados. Conflitos mantêm o cadastro até que o administrador confira a ficha e justifique a resolução.
-- Completar busca dentro dos seletores e inventário e envelhecimento por dimensão. O quadro e o histórico têm filtros e cursor. O aviso PCP usa a solicitação do próprio usuário. O PDF usa impressão do navegador com cabeçalho e numeração. Os relatórios incluem inventário por estado, rastreabilidade, pendências PCP, tendência, agrupamento e espera por motivo.
+- Se a interrupção ocorrer antes do staging, selecione os PDFs novamente. Lotes persistidos podem ser recuperados ou cancelados. Valide no ambiente Supabase isolado os limites da extração Deno e a remoção de um objeto sintético pela API de Storage.
+- No piloto, valide a pesquisa dos seletores e os agrupamentos de inventário com os cadastros reais. O quadro e o histórico têm filtros e cursor. O aviso PCP usa a solicitação do próprio usuário. O PDF usa impressão do navegador com cabeçalho e numeração.
 - Preparar a publicação oficial somente após aprovação da homologação, do ambiente e dos controles operacionais da empresa.

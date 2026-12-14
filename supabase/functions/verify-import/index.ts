@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.95.3';
+import { extractOriginal } from '../_shared/extract-original.ts';
 
 Deno.serve(async request => {
   const origin=request.headers.get('Origin')??'';
@@ -28,7 +29,18 @@ Deno.serve(async request => {
     if(!validSession||!profile?.active||profile.must_change_password||profile.role!=='admin')return reply(403,{error:'Acesso negado.'});
     const raw=await request.text();
     if(raw.length>2048)return reply(413,{error:'Requisição grande demais.'});
-    const {batch,sha256}=JSON.parse(raw);
+    const {batch,sha256,orphan}=JSON.parse(raw);
+    const server=createClient(url,Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,{auth:{persistSession:false,autoRefreshToken:false}});
+    if(orphan!==undefined){
+      if(typeof orphan!=='string')return reply(400,{error:'Caminho inválido.'});
+      const {data:claimed,error:claimError}=await client.rpc('claim_orphan_pdf',{object_name:orphan});
+      if(claimError||!claimed)return reply(409,{error:'PDF indisponível para limpeza.'});
+      const {error:removalError}=await server.storage.from('microdata-pdfs').remove([orphan]);
+      if(removalError)return reply(502,{error:'Remoção pendente. Atualize a lista e tente novamente.'});
+      const {data:removed,error:finishError}=await server.rpc('finish_orphan_pdf',{object_name:orphan});
+      if(finishError||!removed)return reply(502,{error:'Confirmação da remoção pendente.'});
+      return reply(200,{ok:true});
+    }
     if(typeof batch!=='string'||!/^[a-f0-9-]{36}$/.test(batch)||typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256))
       return reply(400,{error:'Arquivo inválido.'});
     const path=batch+'/'+sha256+'.pdf';
@@ -39,8 +51,10 @@ Deno.serve(async request => {
     if(new TextDecoder().decode(buffer.slice(0,5))!=='%PDF-')return reply(422,{error:'Assinatura PDF inválida.'});
     const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buffer)),b=>b.toString(16).padStart(2,'0')).join('');
     if(hash!==sha256)return reply(422,{error:'Conteúdo divergente do identificador.'});
-    const server=createClient(url,Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,{auth:{persistSession:false,autoRefreshToken:false}});
-    const {error:receiptError}=await server.rpc('attest_import_file',{actor:user.id,batch,sha256});
+    let extraction;
+    try { extraction=await extractOriginal(new Uint8Array(buffer)); }
+    catch { return reply(422,{error:'Extração do PDF original indisponível ou inválida.'}); }
+    const {error:receiptError}=await server.rpc('attest_import_file',{actor:user.id,batch,sha256,extraction});
     if(receiptError)return reply(409,{error:'Não foi possível registrar a validação do original.'});
     return reply(200,{ok:true});
   }catch{

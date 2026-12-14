@@ -17,6 +17,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm test
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.5.6
+      - name: Extração do servidor com PDF sintético
+        run: deno test --no-config --node-modules-dir=none --allow-env --allow-read tests/extract-original.deno.ts
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm exec playwright test

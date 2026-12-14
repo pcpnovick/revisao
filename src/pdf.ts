@@ -15,6 +15,6 @@ export async function readMicrodata(file:File,progress:(page:number,total:number
  try {
   const pdf=await task.promise;
   const pieces=await parsePdf(pdf,file.name,progress);
-  return {file,name:file.name,sha256,page_count:pdf.numPages,pieces:pieces.map(piece=>({...piece,selected:!piece.issues.some(i=>i.severity==='error')}))};
+  return {file,name:file.name,sha256,page_count:pdf.numPages,pieces:pieces.map(piece=>({...piece,correctionReason:'',selected:!piece.issues.some(i=>i.severity==='error')}))};
  } finally { signal.removeEventListener('abort',abort); if(!task.destroyed) await task.destroy(); }
 }

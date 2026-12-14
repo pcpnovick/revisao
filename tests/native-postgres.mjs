@@ -47,9 +47,11 @@ try{
  const fixture=(barcode,page=1)=>({normalized:{codigo_barras:barcode,tear:'01',artigo:'0001',situacao_microdata:'000',cor:'01',batidas:8.5,descricao_artigo:'Tecido',descricao_completa:'Tecido cru',metragem_prevista:42,item:'1',numero_peca:'1',ligamento_tear:'TELA',pagina_origem:page,posicao_na_pagina:1},raw:[],yarns:[],issues:[],selected:true});
  async function stage(codes){
   const batch=id(),hash='a'.repeat(64);
-  await master.query("insert into storage.objects values('microdata-pdfs',$1)",[batch+'/'+hash+'.pdf']);
-  await master.query('select public.attest_import_file($1,$2,$3)',[admin.uid,batch,hash]);
-  await call(admin,'stage_import',[batch,JSON.stringify([{sha256:hash,name:'synthetic.pdf',page_count:codes.length,pieces:codes.map((code,i)=>fixture(code,i+1))}])]);
+  const file={sha256:hash,name:'synthetic.pdf',page_count:codes.length,pieces:codes.map((code,i)=>fixture(code,i+1))};
+  for(const row of file.pieces)row.normalized.arquivo_origem=file.name;
+  await master.query("insert into storage.objects(bucket_id,name) values('microdata-pdfs',$1)",[batch+'/'+hash+'.pdf']);
+  await master.query('select public.attest_import_file($1,$2,$3,$4)',[admin.uid,batch,hash,JSON.stringify(file)]);
+  await call(admin,'stage_import',[batch,JSON.stringify([file])]);
   return batch;
  }
  const codes=Array.from({length:25},(_,i)=>String(904000000000000+i));
@@ -111,8 +113,21 @@ try{
  assert.equal((await master.query("select count(*)::int n from public.pcp_requests where status='pending'")).rows[0].n,0);
  assert.equal((await master.query("select count(*)::int n from public.inspection_segments where ended_at is null")).rows[0].n,0);
  assert.equal((await master.query("select count(*)::int n from public.inspection_pauses where ended_at is null")).rows[0].n,0);
+ const raceBatch=id(),raceHash='b'.repeat(64),racePath=raceBatch+'/'+raceHash+'.pdf';
+ const raceFile={sha256:raceHash,name:'synthetic.pdf',page_count:1,pieces:[fixture('904000000000091')]};
+ raceFile.pieces[0].normalized.arquivo_origem=raceFile.name;
+ await master.query("insert into storage.objects(bucket_id,name,created_at) values('microdata-pdfs',$1,now()-interval '8 days')",[racePath]);
+ await master.query('select public.attest_import_file($1,$2,$3,$4)',[admin.uid,raceBatch,raceHash,JSON.stringify(raceFile)]);
+ const otherAdmin={...admin,client:adminParallel};
+ const [staged,claimed]=await Promise.allSettled([
+  call(admin,'stage_import',[raceBatch,JSON.stringify([raceFile])]),call(otherAdmin,'claim_orphan_pdf',[racePath]),
+ ]);
+ assert.equal(claimed.status,'fulfilled');
+ assert.equal(Number(staged.status==='fulfilled')+Number(claimed.value===true),1);
+ if(staged.status==='rejected')assert.match(staged.reason.message,/validação do original pendente/);
  console.log('Concorrência: 7 cenários aprovados, incluindo 10 terminais e corrida entre importação e PCP.');
  console.log('Transferência: tomada após fim de turno aprovada e tomada após mudança de prioridade rejeitada.');
+ console.log('Proteção de originais: staging e reserva de limpeza foram mutuamente exclusivos.');
  if(process.env.TEST_BENCHMARK==='1'){
   const source=(await master.query('select id from public.import_items limit 1')).rows[0].id;
   await master.query(`
