@@ -28,6 +28,23 @@ test('carrega rota interna e mantém o formulário utilizável em cinco larguras
  await expect(page.getByRole('heading',{name:'Revisão de tecidos'})).toBeVisible();
 });
 
+test('informa quando uma conta autenticada ainda não tem perfil na Revisão',async({page})=>{
+ const actor='12345678-0000-4000-9000-000000000009';
+ const expires=Math.floor(Date.now()/1000)+3600;
+ const token=[{alg:'HS256',typ:'JWT'},{sub:actor,role:'authenticated',exp:expires}]
+  .map(value=>Buffer.from(JSON.stringify(value)).toString('base64url')).join('.')+'.synthetic';
+ const session={access_token:token,refresh_token:'synthetic',token_type:'bearer',expires_in:3600,expires_at:expires,user:{id:actor}};
+ await page.addInitScript(value=>localStorage.setItem('sb-127-auth-token',JSON.stringify(value)),session);
+ await page.route('http://127.0.0.1:54399/**',route=>{
+  const req=route.request();
+  const headers={'access-control-allow-origin':'*','access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'*'};
+  if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
+  return route.fulfill({status:200,headers,json:req.url().includes('/current_session_is_active')?false:[]});
+ });
+ await page.goto('/revisao/',{waitUntil:'domcontentloaded'});
+ await expect(page.getByRole('alert')).toContainText('Seu perfil na Revisão ainda precisa ser vinculado.');
+});
+
 test('terminal por teclado, pausa, retomada, finalização e solicitação PCP',async({page})=>{
  const actor='12345678-0000-4000-9000-000000000001';
  const machine='12345678-0000-4000-9000-000000000002';

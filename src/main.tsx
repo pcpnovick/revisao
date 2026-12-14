@@ -89,8 +89,9 @@ function App(){
  const [refresh,setRefresh]=useState(0);
  const {data:profile,error}=useRead('profile',async()=>{
   if(!session)return null;
-  const [{data,error},activeSession]=await Promise.all([db.from('profiles').select('*').eq('id',session.user.id).single(),rpc<boolean>('current_session_is_active',{})]);
+  const [{data,error},activeSession]=await Promise.all([db.from('profiles').select('*').eq('id',session.user.id).maybeSingle(),rpc<boolean>('current_session_is_active',{})]);
   if(error)throw error;
+  if(!data)throw new Error('Seu perfil na Revisão ainda precisa ser vinculado. Fale com o administrador.');
   if(!activeSession&&data.active)throw new Error('Sessão encerrada. Entre novamente.');
   return data as Profile;
  },[session?.user.id,refresh]);
