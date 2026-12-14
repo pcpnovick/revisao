@@ -160,9 +160,58 @@ function Screen({route,actor,refresh,online}:{route:string;actor:Profile;refresh
  return <Records route={route} actor={actor}/>;
 }
 function Reports(){
- const [operational,setOperational]=useState(false);
- return <><div className="toolbar"><button className={operational?'':'primary'} aria-pressed={!operational} onClick={()=>setOperational(false)}>Indicadores</button><button className={operational?'primary':''} aria-pressed={operational} onClick={()=>setOperational(true)}>Inventário e rastreabilidade</button></div>
- {operational?<Suspense fallback={<p>Carregando relatórios…</p>}><OperationalReports/></Suspense>:<Dashboard route="relatorios" admin/>}</>;
+ const [view,setView]=useState('geral');
+ const views={geral:'Relatório geral',maquina:'Por revisadeira',indicadores:'Indicadores',operacional:'Inventário e rastreabilidade'};
+ return <><div className="toolbar">{Object.entries(views).map(([value,label])=><button key={value} className={view===value?'primary':''} aria-pressed={view===value} onClick={()=>setView(value)}>{label}</button>)}</div>
+ {view==='operacional'?<Suspense fallback={<p>Carregando relatórios…</p>}><OperationalReports/></Suspense>:view==='indicadores'?<Dashboard route="relatorios" admin/>:<MachineProductionReport byMachine={view==='maquina'}/>}</>;
+}
+
+type ProductionTotals={pieces:number;meters:number;expected:number;second_pieces:number;second_meters:number;net_hours:number;productivity:number|null};
+type ReportMachine={id:string;code:string;name:string;active:boolean};
+type MachineProductionData={totals:ProductionTotals;machines:(ReportMachine&ProductionTotals)[];daily:({day_key:string}&ProductionTotals)[]};
+const productionColumns=['Grupo','Peças','Previsto (m)','Revisado (m)','Peças de segunda','Segunda (m)','Horas líquidas','m/h'];
+const productionValues=(r:ProductionTotals)=>[r.pieces,r.expected,r.meters,r.second_pieces,r.second_meters,r.net_hours,r.productivity];
+const productionNumber=(value:number|null)=>value==null?'—':Number(value).toLocaleString('pt-BR',{maximumFractionDigits:2});
+const reportMachineLabel=(machine:ReportMachine)=>`${machine.code} · ${machine.name}${machine.active?'':' (inativa)'}`;
+
+function MachineProductionReport({byMachine}:{byMachine:boolean}){
+ const today=isoDay();
+ const [filters,setFilters]=useState({first:today,last:today,machine:''});
+ const [scope,setScope]=useState(filters);
+ const task=useTask();
+ const {data:machines,error:machineError}=useRead('report-machines',async()=>{
+  const {data,error}=await db.from('machines').select('id,code,name,active').order('code').order('id');
+  if(error)throw error;
+  return data as ReportMachine[];
+ },[]);
+ const {data,error}=useRead('machine-production-report',()=>rpc<MachineProductionData>('machine_production_report',{
+  first_day:scope.first,last_day:scope.last,machine:scope.machine||null,
+ }),[scope.first,scope.last,scope.machine]);
+ const chosen=machines?.find(machine=>machine.id===scope.machine);
+ const machineText=scope.machine?(chosen?reportMachineLabel(chosen):'Revisadeira selecionada'):'Todas as revisadeiras';
+ const title=byMachine?'Produção por revisadeira':'Relatório geral de produção';
+ const rows=byMachine?(data?.machines??[]).map(row=>({key:row.id,label:reportMachineLabel(row),values:productionValues(row)})):
+  (data?.daily??[]).map(row=>({key:row.day_key,label:row.day_key.split('-').reverse().join('/'),values:productionValues(row)}));
+ function exportReport(){if(!data)return;void task.run(()=>saveWorkbook('ecosimple-producao.xlsx',[
+  {name:'Resumo',rows:[[title],['De',scope.first],['Até',scope.last],['Revisadeira',machineText],productionColumns,['Total',...productionValues(data.totals).map(value=>value??'—')]]},
+  {name:byMachine?'Por revisadeira':'Por dia',rows:[productionColumns,...rows.map(row=>[row.label,...row.values.map(value=>value??'—')])]},
+ ]));}
+ return <><form className="toolbar" onSubmit={event=>{event.preventDefault();setScope(filters);}}>
+  <label>Data inicial<input type="date" value={filters.first} required onChange={event=>setFilters({...filters,first:event.target.value})}/></label>
+  <label>Data final<input type="date" value={filters.last} min={filters.first} required onChange={event=>setFilters({...filters,last:event.target.value})}/></label>
+  <label>Revisadeira<select value={filters.machine} onChange={event=>setFilters({...filters,machine:event.target.value})}>
+   <option value="">Todas as revisadeiras</option>{machines?.map(machine=><option key={machine.id} value={machine.id}>{reportMachineLabel(machine)}</option>)}
+  </select></label><button className="primary">Aplicar filtros</button></form>
+  <Notice error={machineError||error||task.error}/>{!data&&!error&&<p role="status">Carregando relatório…</p>}
+  {data&&<Panel><h2>{title}</h2><p>{scope.first.split('-').reverse().join('/')} a {scope.last.split('-').reverse().join('/')} · {machineText}</p>
+   <p>Peças, metros e horas líquidas da revisão concluída são atribuídos à revisadeira final.</p>
+   <div className="table-scroll"><table><thead><tr>{productionColumns.map((column,index)=><th scope="col" key={column}>{index===0?(byMachine?'Revisadeira':'Data'):column}</th>)}</tr></thead>
+   <tbody>{rows.map(row=><tr key={row.key}><th scope="row">{row.label}</th>{row.values.map((value,index)=><td key={index}>{productionNumber(value)}</td>)}</tr>)}</tbody>
+   <tfoot><tr><th scope="row">Total</th>{productionValues(data.totals).map((value,index)=><td key={index}>{productionNumber(value)}</td>)}</tr></tfoot></table></div>
+   {!rows.length&&<p>Sem revisões concluídas para os filtros aplicados.</p>}
+   <div className="actions"><button type="button" disabled={task.busy} onClick={exportReport}>Exportar Excel</button><button type="button" onClick={()=>window.print()}>Imprimir relatório / PDF</button></div>
+  </Panel>}
+ </>;
 }
 
 const describe=(name:string,value:ReactNode)=><div key={name}><dt>{name}</dt><dd>{value||'—'}</dd></div>;

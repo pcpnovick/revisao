@@ -19,6 +19,7 @@ test('migrations, RLS, transições, idempotência e métricas em Postgres WASM'
  }
  const scalar=async(sql,params=[])=>Object.values((await db.query(sql,params)).rows[0])[0];
  const machine=await scalar("insert into public.machines(code,name) values('R1','Revisadeira 1') returning id");
+ const otherMachine=await scalar("insert into public.machines(code,name,active) values('R2','Revisadeira 2',false) returning id");
  const batch=crypto.randomUUID(), hash='a'.repeat(64);
  await db.query("insert into storage.objects(bucket_id,name) values('microdata-pdfs',$1)",[batch+'/'+hash+'.pdf']);
  async function login(role){await db.exec('reset role');await db.query("select set_config('request.jwt.claim.sub',$1,false)",[ids[role]??'']);await db.exec('set role '+(role==='anonymous'?'anon':'authenticated'));}
@@ -82,7 +83,22 @@ test('migrations, RLS, transições, idempotência e métricas em Postgres WASM'
  assert.equal(history.length,1);
  assert.equal(history[0].piece_snapshot.codigo_barras,piece.codigo_barras);
  assert.equal(await scalar('select count(*)::int from public.audit_logs'),0);
+ await assert.rejects(()=>scalar('select public.machine_production_report($1,$1)',[today]),/FORBIDDEN/);
  await login('admin');
+ const generalReport=await scalar('select public.machine_production_report($1,$1)',[today]);
+ const machineReport=await scalar('select public.machine_production_report($1,$1,$2)',[today,machine]);
+ assert.equal(generalReport.totals.meters,100);
+ assert.equal(generalReport.totals.second_pieces,1);
+ assert.equal(generalReport.daily.length,1);
+ assert.equal(generalReport.machines[0].id,machine);
+ assert.deepEqual(machineReport,generalReport);
+ const otherReport=await scalar('select public.machine_production_report($1,$1,$2)',[today,otherMachine]);
+ assert.equal(otherReport.totals.pieces,0);
+ assert.deepEqual(otherReport.machines,[]);
+ await assert.rejects(()=>scalar('select public.machine_production_report($1,$1,$2)',[today,crypto.randomUUID()]),/revisadeira inválida/);
+ const emptyReport=await scalar('select public.machine_production_report($1,$1)',['2020-01-01']);
+ assert.equal(emptyReport.totals.pieces,0);
+ assert.deepEqual(emptyReport.machines,[]);
  if(process.env.TEST_PRIVATE_PDFS){
   const fixtures=new URL('./fixtures/microdata/',import.meta.url);
   const parsedFiles=[];
