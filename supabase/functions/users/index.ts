@@ -40,10 +40,27 @@ Deno.serve(async req => {
     if(sessionError||!validSession)return reply(401,{error:'Sessão encerrada.'});
     if(action==='change'){
       if(!profile.must_change_password)return reply(409,{error:'Nenhuma troca de senha pendente.'});
-      const {error}=await client.auth.admin.updateUserById(user.id,{password});
-      if(error)return reply(400,{error:'Falha ao atualizar a senha.'});
+      // Updating as the signed-in user preserves this session. An admin password
+      // update revokes it before manage_profile can complete the transition.
+      const changed=await fetch(new URL('/auth/v1/user',Deno.env.get('SUPABASE_URL')!),{
+        method:'PUT',
+        headers:{apikey:Deno.env.get('SUPABASE_ANON_KEY')!,Authorization:'Bearer '+token,'Content-Type':'application/json'},
+        body:JSON.stringify({password}),
+      });
+      if(!changed.ok){
+        const failure=await changed.json().catch(()=>null);
+        const code=failure?.error_code??failure?.code;
+        console.warn('Password update rejected',changed.status,typeof code==='string'&&/^[a-z_]+$/.test(code)?code:'unknown');
+        return reply(changed.status===401||changed.status===403?401:400,{
+          error:code==='same_password'?'Escolha uma senha diferente da atual.':'Falha ao atualizar a senha.',
+        });
+      }
+      await changed.body?.cancel();
       const update=await client.rpc('manage_profile',{actor:user.id,target:user.id,operation:'complete',patch:{session_id:sessionId},reason:null});
-      if(update.error)return reply(500,{error:'Senha atualizada. A liberação da conta precisa ser repetida.'});
+      if(update.error){
+        console.error('Password change profile transition failed',update.error.code);
+        return reply(500,{error:'Senha atualizada. Entre com a nova senha e tente concluir a troca novamente.'});
+      }
       return reply(200,{ok:true});
     }
     if(profile.role!=='admin'||profile.must_change_password)return reply(403,{error:'Acesso negado.'});
