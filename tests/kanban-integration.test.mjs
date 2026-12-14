@@ -80,6 +80,18 @@ test('31 peças dos quatro PDFs atravessam os dois bancos locais e a reentrega p
     assert.equal(receipt.counts.novas,rows.length);
     assert.deepEqual(await scalar(review,begin,[manifest,job.manifest_hash,crypto.randomUUID(),sig.timestamp]),{receipt});
     assert.equal(await scalar(kanban,'select public.eco_review_finish($1,$2,$3,$4,$5)',[job.id,job.lease_token,'synced',null,receipt]),true);
+    const reimportPath=actor+'/'+crypto.randomUUID()+'.pdf';
+    await kanban.query("insert into storage.objects(bucket_id,name) values('ecosimple-orders',$1)",[reimportPath]);
+    const reimported=await scalar(kanban,query,[name,sha,reimportPath,JSON.stringify(rows),rows.length]);
+    assert.ok(reimported.every(row=>row.status==='duplicada'));
+    const replay=await scalar(kanban,'select public.eco_review_claim()');
+    const replayManifest=JSON.parse(replay.manifest_wire);
+    assert.deepEqual(await scalar(review,begin,[replayManifest,replay.manifest_hash,crypto.randomUUID(),sig.timestamp]),{receipt:null});
+    await review.query("insert into storage.objects(bucket_id,name) values('microdata-pdfs',$1)",[replay.id+'/'+sha+'.pdf']);
+    const identical=await scalar(review,commit,[replayManifest,replay.manifest_hash,file,JSON.stringify(mapped.scope)]);
+    assert.equal(identical.counts.iguais,rows.length);
+    assert.equal(identical.counts.novas,0);
+    assert.equal(await scalar(kanban,'select public.eco_review_finish($1,$2,$3,$4,$5)',[replay.id,replay.lease_token,'synced',null,identical]),true);
    }finally{await task.destroy();}
   }
   assert.equal(pages,16);
