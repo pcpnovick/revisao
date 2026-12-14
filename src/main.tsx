@@ -131,12 +131,13 @@ function Login(){
  const task=useTask();
  const [login,setLogin]=useState('');const [password,setPassword]=useState('');
  function submit(e:FormEvent){e.preventDefault();void task.run(async()=>{
-  if(!/^[a-z0-9._-]{3,40}$/i.test(login.trim()))throw new Error('Login ou senha inválidos.');
-  const {error}=await db.auth.signInWithPassword({email:account(login),password});
+  const email=account(login);
+  if(!email)throw new Error('Login ou senha inválidos.');
+  const {error}=await db.auth.signInWithPassword({email,password});
   if(error)throw new Error('Não foi possível entrar. Confira o login e a senha ou tente novamente.');
  });}
  return <div className="login"><form className="login-panel" onSubmit={submit}><img src={logo} alt="Ecosimple"/><h1>Revisão de tecidos</h1>
- <label>Login<input autoFocus required autoComplete="username" value={login} onChange={e=>setLogin(e.target.value)}/></label>
+ <label>Login ou e-mail<input autoFocus required autoComplete="username" value={login} onChange={e=>setLogin(e.target.value)}/></label>
  <label>Senha<input required type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)}/></label>
  <Notice error={task.error}/><button className="primary" disabled={task.busy}>Entrar</button></form></div>;
 }

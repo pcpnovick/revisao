@@ -16,6 +16,13 @@ test('carrega rota interna e mantém o formulário utilizável em cinco larguras
  await page.getByLabel('Senha').fill('senha-sintetica');
  await page.getByRole('button',{name:'Entrar'}).click();
  await expect(page.getByRole('alert')).toContainText('Login ou senha inválidos.');
+ for(const [input,email] of [['  ADMIN@EXAMPLE.COM  ','admin@example.com'],['  REVISOR.1  ','revisor.1@revisao.ecosimple.invalid']]){
+  await page.getByRole('textbox',{name:'Login ou e-mail'}).fill(input);
+  const request=page.waitForRequest(req=>req.url().includes('/auth/v1/token')&&req.method()==='POST');
+  await page.getByRole('button',{name:'Entrar'}).click();
+  expect((await request).postDataJSON().email).toBe(email);
+  await expect(page.getByRole('alert')).toContainText('Não foi possível entrar.');
+ }
  await page.reload({waitUntil:'domcontentloaded'});
  await expect(page.getByRole('heading',{name:'Revisão de tecidos'})).toBeVisible();
 });

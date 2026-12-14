@@ -1,7 +1,11 @@
 import { createClient } from '@supabase/supabase-js';
 export const configured=Boolean(import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY);
 export const db=createClient(import.meta.env.VITE_SUPABASE_URL||'http://127.0.0.1:54321',import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY||'local-unconfigured');
-export const account=(login:string)=>login.trim().toLowerCase()+'@revisao.ecosimple.invalid';
+export function account(login:string){
+ const value=login.trim().toLowerCase();
+ if(/^[a-z0-9._-]{3,40}$/.test(value))return value+'@revisao.ecosimple.invalid';
+ return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)&&value.length<=254?value:null;
+}
 export const meters=(n:number|null|undefined)=>n==null?'—':new Intl.NumberFormat('pt-BR',{maximumFractionDigits:3,minimumFractionDigits:2}).format(n)+' m';
 export const dateTime=(value:string)=>new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'medium',timeZone:'America/Sao_Paulo'}).format(new Date(value));
 export function explain(error:unknown) {
