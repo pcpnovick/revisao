@@ -86,6 +86,10 @@ test('aplica seleções pesquisadas e só remove órfão depois da confirmação
  await page.getByRole('button',{name:'Aplicar',exact:true}).click();
  await expect.poll(()=>applied).toContainEqual({cliente:['Cliente Sintético, Setor A','Cliente Sintético B']});
  await page.getByRole('button',{name:'Importar OPs'}).click();
+ await page.route(/\/assets\/pdf-[^/]+\.js$/,route=>route.fulfill({status:404,body:'Módulo ausente'}));
+ await page.locator('input[type=file]').setInputFiles({name:'sintetico.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7')});
+ await expect(page.getByRole('alert')).toContainText('Não foi possível carregar o leitor de PDFs.');
+ await expect(page.getByRole('button',{name:'Atualizar página'})).toBeVisible();
  await page.getByRole('button',{name:'Conferir PDFs órfãos'}).click();
  await page.getByRole('button',{name:'Selecionar para remoção'}).click();
  expect(removed).toBe(0);

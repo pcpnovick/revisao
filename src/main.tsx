@@ -390,17 +390,24 @@ function Importer({actor}:{actor:Profile}){
  const [recovered,setRecovered]=useState<string>();const [pendingVersion,setPendingVersion]=useState(0);
  const [reviewed,setReviewed]=useState<string>();
  const [showOrphans,setShowOrphans]=useState(false);
+ const [pdfLoadFailed,setPdfLoadFailed]=useState(false);
  const {data:pendingImports,error:pendingError}=useRead('ready-imports',()=>rpc<{id:string;created_at:string;files:number}[]>('ready_imports',{}),[pendingVersion,batch,result]);
  const {data:reviewable,error:reviewableError}=useRead('reviewable-imports',()=>rpc<{id:string;committed_at:string;conflicts:number}[]>('reviewable_imports',{}),[pendingVersion,result]);
  const draft=useRef<{id:string;uploaded:Set<string>}>(null);
  const controller=useRef<AbortController>(null);
- function read(incoming:FileList){void task.run(async()=>{
-  if(incoming.length>limits.files)throw new Error('Selecione até 10 arquivos.');
-  setFiles([]);setResult(undefined);setBatch(undefined);setPage(0);setEdit(undefined);draft.current=null;
+ function read(incoming:FileList){
+  const chosen=Array.from(incoming);
+  if(!chosen.length)return;
+  void task.run(async()=>{
+  if(chosen.length>limits.files)throw new Error('Selecione até 10 arquivos.');
+  setPdfLoadFailed(false);
+  const reader=await import('./pdf').catch(()=>null);
+  if(!reader){setPdfLoadFailed(true);return;}
   const abort=new AbortController();controller.current=abort;
   try{
-   const {readMicrodata}=await import('./pdf');const parsed:Parsed[]=[];
-   for(const file of incoming) parsed.push(await readMicrodata(file,(p,t)=>setProgress(file.name+' · '+p+'/'+t),abort.signal));
+   const parsed:Parsed[]=[];
+   for(const file of chosen) parsed.push(await reader.readMicrodata(file,(p,t)=>setProgress(file.name+' · '+p+'/'+t),abort.signal));
+   setResult(undefined);setBatch(undefined);setPage(0);setEdit(undefined);draft.current=null;
    setFiles(parsed.filter((value,index)=>parsed.findIndex(p=>p.sha256===value.sha256)===index));
   }finally{controller.current=null;setProgress('');}
  });}
@@ -450,7 +457,10 @@ function Importer({actor}:{actor:Profile}){
   setResult(await rpc('commit_import',{batch:id,request_id:key.id}));key.done();
  });}
  return <><Panel><label className="upload" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();read(e.dataTransfer.files);}}><FileUp size={32}/> Solte os PDFs do Microdata ou selecione arquivos<input type="file" multiple accept="application/pdf,.pdf" disabled={task.busy} onChange={e=>{if(e.target.files)read(e.target.files);e.target.value='';}}/></label>
- <Notice error={task.error||comparisonError||pendingError||reviewableError}/>{progress&&<p role="status">{progress}</p>}{progress&&<button onClick={()=>controller.current?.abort()}>Cancelar leitura</button>}</Panel>
+ <Notice error={task.error||comparisonError||pendingError||reviewableError}/>
+ {pdfLoadFailed&&<><Notice error="Não foi possível carregar o leitor de PDFs. Atualize a página e selecione o arquivo novamente."/>
+ <button type="button" onClick={()=>window.location.reload()}>Atualizar página</button></>}
+ {progress&&<p role="status">{progress}</p>}{progress&&<button onClick={()=>controller.current?.abort()}>Cancelar leitura</button>}</Panel>
  <Panel><ImportOrigins/></Panel>
  <Panel><button onClick={()=>setShowOrphans(open=>!open)}>{showOrphans?'Fechar limpeza':'Conferir PDFs órfãos'}</button>{showOrphans&&<OrphanPdfs/>}</Panel>
  {!!pendingImports?.some(p=>p.id!==batch)&&<Panel><h2>Lotes aguardando confirmação</h2>{pendingImports.filter(p=>p.id!==batch).map(p=><button key={p.id} onClick={()=>setRecovered(p.id)}>{dateTime(p.created_at)} · {p.files} arquivo(s)</button>)}</Panel>}
