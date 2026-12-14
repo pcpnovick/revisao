@@ -451,6 +451,7 @@ function Importer({actor}:{actor:Profile}){
  });}
  return <><Panel><label className="upload" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();read(e.dataTransfer.files);}}><FileUp size={32}/> Solte os PDFs do Microdata ou selecione arquivos<input type="file" multiple accept="application/pdf,.pdf" disabled={task.busy} onChange={e=>{if(e.target.files)read(e.target.files);e.target.value='';}}/></label>
  <Notice error={task.error||comparisonError||pendingError||reviewableError}/>{progress&&<p role="status">{progress}</p>}{progress&&<button onClick={()=>controller.current?.abort()}>Cancelar leitura</button>}</Panel>
+ <Panel><ImportOrigins/></Panel>
  <Panel><button onClick={()=>setShowOrphans(open=>!open)}>{showOrphans?'Fechar limpeza':'Conferir PDFs órfãos'}</button>{showOrphans&&<OrphanPdfs/>}</Panel>
  {!!pendingImports?.some(p=>p.id!==batch)&&<Panel><h2>Lotes aguardando confirmação</h2>{pendingImports.filter(p=>p.id!==batch).map(p=><button key={p.id} onClick={()=>setRecovered(p.id)}>{dateTime(p.created_at)} · {p.files} arquivo(s)</button>)}</Panel>}
  {recovered&&<RecoveredBatch key={recovered} batch={recovered} actor={actor} done={()=>setPendingVersion(n=>n+1)} close={()=>setRecovered(undefined)}/>}
@@ -469,6 +470,24 @@ function Importer({actor}:{actor:Profile}){
   const current=existing.get(edit.row.normalized.codigo_barras)?.[key];const value=edit.row.normalized[key];
   return <label key={key}>{label}<input name={key} readOnly={key==='codigo_barras'&&/^\d{15}$/.test(String(value))} defaultValue={typeof value==='number'?String(value).replace('.',','):value??''}/>{current!==undefined&&current!==value&&<small>Cadastrado · {String(current??'—')}</small>}</label>;
  })}<label>Justificativa da correção<input name="correctionReason" required maxLength={500} defaultValue={edit.row.correctionReason}/></label><div className="actions"><button type="button" onClick={()=>setEdit(undefined)}>Voltar</button><button className="primary">Atualizar prévia</button></div></form></Panel>}</>;
+}
+function ImportOrigins(){
+ const [open,setOpen]=useState(false);
+ const [offset,setOffset]=useState(0);
+ const {data,error}=useRead('import-origins',()=>open?rpc<{
+  id:string;source_system:'kanban'|'manual';file_name:string|null;created_at:string;status:string;
+  result?:{counts?:Record<string,number>;items?:{source_order_id:string;codigo_barras:string;outcome:string;reason?:string}[]};
+ }[]>('review_import_origins',{p_offset:offset}):Promise.resolve([]),[open,offset]);
+ const statuses:Record<string,string>={received:'Recebido',committed:'Concluído',conflict:'Com pendências',ready:'Pronto para confirmar',
+  draft:'Rascunho',validating:'Validando',failed:'Falha',cancelled:'Cancelado'};
+ return <section className="stack"><button aria-expanded={open} onClick={()=>setOpen(value=>!value)}>Histórico e origem das importações</button>
+ {open&&<><Notice error={error}/>{data?.length===0&&<p>Nenhum lote nesta página.</p>}
+ {data?.map(row=><details key={row.id}><summary>{row.source_system==='kanban'?'Kanban':'Importação manual'} · {row.file_name??'Sem arquivo'} · {statuses[row.status]??row.status}</summary>
+ <p>{dateTime(row.created_at)} · {row.id}</p>
+ {row.result?.items?.filter(item=>['pending','conflict'].includes(item.outcome)).map(item=><div key={item.source_order_id}>{item.codigo_barras} · {item.reason??'Conflito cadastral'}</div>)}
+ </details>)}<div className="actions"><button disabled={offset===0} onClick={()=>setOffset(value=>Math.max(0,value-30))}>Anterior</button>
+ <button disabled={data?.length!==30} onClick={()=>setOffset(value=>value+30)}>Próxima</button></div></>}
+ </section>;
 }
 function OrphanPdfs(){
  const task=useTask();const [version,setVersion]=useState(0);const [confirmation,setConfirmation]=useState('');

@@ -242,5 +242,30 @@ test('migrations, RLS, transições, idempotência e métricas em Postgres WASM'
  assert.deepEqual(await scalar("select i.raw_data->'points' from public.import_items i join public.import_files f on f.id=i.file_id where f.import_id=$1",[editedBatch]),[]);
  const inventory=await scalar('select public.inventory_aging($1)',['tear']);
  assert.equal(inventory.pieces,process.env.TEST_PRIVATE_PDFS?31:0);
+ const event=crypto.randomUUID();
+ const sourceOrder=crypto.randomUUID();
+ const manifest={event_id:event,source_project:'dbtoakjitjbddfjyknaj',schema_version:1,
+  source_import_id:crypto.randomUUID(),source_actor_id:crypto.randomUUID(),source_kind:'live_import',file:{sha256:hash,name:'sintetico.pdf'},
+  items:[{source_order_id:sourceOrder}]};
+ const manifestHash='f'.repeat(64),nonce=crypto.randomUUID(),sent=new Date().toISOString();
+ const startIntegration='select public.receive_kanban_begin($1,$2,$3,$4)';
+ await assert.rejects(()=>scalar(startIntegration,[manifest,manifestHash,nonce,sent]),/permission denied/);
+ await db.exec('reset role');
+ await db.query("insert into storage.objects(bucket_id,name) values('microdata-pdfs',$1)",[event+'/'+hash+'.pdf']);
+ await db.exec('set role service_role');
+ assert.deepEqual(await scalar(startIntegration,[manifest,manifestHash,nonce,sent]),{receipt:null});
+ assert.deepEqual(await scalar(startIntegration,[manifest,manifestHash,nonce,sent]),{error:'REPLAY'});
+ assert.deepEqual(await scalar(startIntegration,[manifest,hash,crypto.randomUUID(),sent]),{error:'EVENT_CHANGED'});
+ const technicalPiece={...piece,codigo_barras:'123456789001099'};
+ const technicalFile={...file,pieces:[{...file.pieces[0],normalized:technicalPiece}]};
+ const scope=[{source_order_id:sourceOrder,codigo_barras:technicalPiece.codigo_barras,source_page:1,source_region:1}];
+ const commitIntegration='select public.receive_kanban_commit($1,$2,$3,$4)';
+ const receipt=await scalar(commitIntegration,[manifest,manifestHash,technicalFile,JSON.stringify(scope)]);
+ assert.equal(receipt.state,'synced');
+ assert.equal(receipt.counts.novas,1);
+ assert.deepEqual(await scalar(startIntegration,[manifest,manifestHash,crypto.randomUUID(),sent]),{receipt});
+ assert.deepEqual(await scalar(commitIntegration,[manifest,manifestHash,technicalFile,JSON.stringify(scope)]),receipt);
+ await db.exec('reset role');
+ assert.equal(await scalar("select count(*)::int from public.audit_logs where entity_id=$1 and source_system='kanban' and actor_id is null",[event]),1);
  }finally{await db.close();}
 });
