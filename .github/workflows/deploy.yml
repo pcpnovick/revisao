@@ -1,6 +1,7 @@
 name: Publicação oficial no GitHub Pages
 on: workflow_dispatch
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -33,5 +34,17 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
+      - name: Aguardar o artefato ficar disponível para o Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in {1..12}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" --jq '.artifacts[] | select(.expired == false) | .id' | grep -q '[0-9]'; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo 'O artefato github-pages não apareceu na API do GitHub Actions.' >&2
+          exit 1
       - uses: actions/deploy-pages@v4
         id: pages
