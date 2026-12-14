@@ -11,3 +11,11 @@ Aplicar nesta ordem `20261215000100_import_actor_context.sql`, `20261215000200_k
 ## Testes
 
 `pnpm test` preserva a cobertura de migrations e regras manuais. A suíte também verifica isolamento das RPCs técnicas, nonce replay, troca de hash, recibo idempotente e auditoria. O teste de regressão com os quatro PDFs precisa dos caminhos privados `TEST_KANBAN_REPO` e `TEST_INTEGRATION_PDFS` para rodar `node --experimental-strip-types --test tests/kanban-integration.test.mjs`. Ele executa os parsers, mapeamento e transações nos bancos PGlite separados. A homologação final exige duas pilhas reais Supabase e testes de Edge, Storage, Auth, Realtime, Cron, concorrência e rede.
+
+## Arquivos da Revisão
+
+- Interface: `src/main.tsx`.
+- Migrations: `supabase/migrations/20261215000100_import_actor_context.sql`, `20261215000200_kanban_import_receipts.sql`, `20261215000300_protect_integration_pdfs.sql`.
+- Edge: `supabase/config.toml`, `supabase/functions/receive-kanban-import/index.ts`, `supabase/functions/_shared/review-mapping.ts`, `supabase/functions/_shared/review-wire.ts`.
+- Testes: `tests/database.test.mjs`, `tests/kanban-integration.test.mjs`.
+- Operação: `INTEGRACAO_KANBAN.md`.

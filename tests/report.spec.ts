@@ -51,7 +51,10 @@ test('aplica seleções pesquisadas e só remove órfão depois da confirmação
  const actor='12345678-0000-4000-9000-000000000006';
  const orphan='12345678-0000-4000-9000-000000000007/'+'a'.repeat(64)+'.pdf';
  const profile={id:actor,login:'admin.sintetico',full_name:'Admin Sintético',active:true,must_change_password:false,role:'admin'};
- const session={access_token:'a.b.c',refresh_token:'synthetic-admin',token_type:'bearer',expires_in:3600,expires_at:Math.floor(Date.now()/1000)+3600,user:{id:actor,aud:'authenticated',role:'authenticated'}};
+ const expires=Math.floor(Date.now()/1000)+3600;
+ const accessToken=[{alg:'HS256',typ:'JWT'},{sub:actor,role:'authenticated',exp:expires}]
+  .map(value=>Buffer.from(JSON.stringify(value)).toString('base64url')).join('.')+'.synthetic';
+ const session={access_token:accessToken,refresh_token:'synthetic-admin',token_type:'bearer',expires_in:3600,expires_at:expires,user:{id:actor,aud:'authenticated',role:'authenticated'}};
  await page.addInitScript(value=>localStorage.setItem('sb-127-auth-token',JSON.stringify(value)),session);
  let removed=0;
  const applied:unknown[]=[];
@@ -61,7 +64,7 @@ test('aplica seleções pesquisadas e só remove órfão depois da confirmação
   if(request.method()==='OPTIONS')return route.fulfill({status:204,headers});
   if(request.method()==='HEAD')return route.fulfill({status:200,headers:{...headers,'content-range':'*/0'}});
   const payload=request.method()==='POST'?request.postDataJSON():null;
-  if(endpoint==='board_page'&&payload?.filters.cliente)applied.push(payload.filters);
+  if(endpoint==='board_page'&&payload?.filters?.cliente)applied.push(payload.filters);
   if(endpoint==='verify-import'){
    expect(payload.orphan).toBe(orphan);removed++;
   }
