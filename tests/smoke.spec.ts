@@ -1,10 +1,11 @@
 import {test,expect} from '@playwright/test';
 
 test('carrega rota interna e mantém o formulário utilizável em cinco larguras',async({page})=>{
- await page.route('http://127.0.0.1:54399/**',route=>route.fulfill({
-  status:400, headers:{'access-control-allow-origin':'*','content-type':'application/json'},
-  body:JSON.stringify({error:'invalid_grant',error_description:'Invalid credentials'}),
- }));
+ await page.route('http://127.0.0.1:54399/**',route=>{
+  const headers={'access-control-allow-origin':'*','access-control-allow-methods':'POST, OPTIONS','access-control-allow-headers':'*','content-type':'application/json'};
+  if(route.request().method()==='OPTIONS')return route.fulfill({status:204,headers});
+  return route.fulfill({status:400,headers,body:JSON.stringify({error:'invalid_grant',error_description:'Invalid credentials'})});
+ });
  await page.goto('/revisao/#/gestao',{waitUntil:'domcontentloaded'});
  for(const width of [360,768,1024,1440,1920]){
   await page.setViewportSize({width,height:900});
